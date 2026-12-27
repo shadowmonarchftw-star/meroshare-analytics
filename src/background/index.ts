@@ -402,5 +402,43 @@ ext.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  if (request.type === 'CHECK_HOST_PERMISSIONS') {
+    const origins = Array.isArray(request.origins)
+      ? request.origins.filter((o: unknown): o is string => typeof o === 'string')
+      : [];
+    if (!ext?.permissions?.contains || origins.length === 0) {
+      sendResponse({ granted: true });
+      return false;
+    }
+    try {
+      const p: unknown = ext.permissions.contains({ origins }, (granted) => {
+        sendResponse({ granted: Boolean(granted) });
+      });
+      if (p && typeof (p as Promise<boolean>).then === 'function') {
+        (p as Promise<boolean>).then(
+          (g) => sendResponse({ granted: Boolean(g) }),
+          () => sendResponse({ granted: false })
+        );
+      }
+    } catch {
+      sendResponse({ granted: false });
+    }
+    return true;
+  }
+
+  if (request.type === 'OPEN_EXTENSION_PAGE') {
+    const rawPath = typeof request.path === 'string' ? request.path.replace(/^\/+/, '') : 'dashboard.html';
+    const allowedPages = ['dashboard.html', 'options.html', 'popup.html'];
+    const basePage = rawPath.split('?')[0].split('#')[0];
+    if (!allowedPages.includes(basePage)) {
+      sendResponse({ ok: false, error: 'Disallowed extension page' });
+      return false;
+    }
+    const url = ext.runtime.getURL(rawPath);
+    ext.tabs?.create({ url });
+    sendResponse({ ok: true });
+    return false;
+  }
+
   return false;
 });

@@ -1,7 +1,7 @@
 /**
- * Unified, Promise-first Chrome/Firefox WebExtension API wrapper.
- * Works cleanly in Chrome MV3 (service worker, content scripts, pages)
- * and Firefox MV3 (event pages, content scripts, sidebar/pages).
+ * Unified, Promise-first Chrome/Brave/Edge/Firefox WebExtension API wrapper.
+ * Properly handles APIs that are unavailable in content scripts (like permissions & tabs)
+ * by delegating cleanly to the background worker.
  */
 
 type BrowserAPI = typeof chrome;
@@ -25,9 +25,9 @@ export function getAppVersion(): string {
       return ext.runtime.getManifest().version;
     }
   } catch {
-    // Fallback to build-time constant or default
+    // Fallback
   }
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '4.0.0';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '4.1.0';
 }
 
 export async function storageGet<T extends Record<string, unknown>>(
@@ -122,45 +122,83 @@ export async function sendRuntimeMessage<T = unknown>(
   });
 }
 
+/**
+ * Checks host permissions cleanly from BOTH extension pages AND content scripts.
+ * (In content scripts, chrome.permissions is undefined, so we query the background worker.)
+ */
 export async function hasHostPermissions(origins: string[]): Promise<boolean> {
-  if (!ext?.permissions?.contains) return false;
-  try {
-    return await new Promise<boolean>((resolve) => {
-      const maybePromise: unknown = ext.permissions.contains({ origins }, (granted) => {
-        resolve(Boolean(granted));
+  if (ext?.permissions?.contains) {
+    try {
+      return await new Promise<boolean>((resolve) => {
+        const maybePromise: unknown = ext.permissions.contains({ origins }, (granted) => {
+          resolve(Boolean(granted));
+        });
+        if (maybePromise && typeof (maybePromise as Promise<boolean>).then === 'function') {
+          (maybePromise as Promise<boolean>).then(resolve, () => resolve(false));
+        }
       });
-      if (maybePromise && typeof (maybePromise as Promise<boolean>).then === 'function') {
-        (maybePromise as Promise<boolean>).then(resolve, () => resolve(false));
-      }
+    } catch {
+      return false;
+    }
+  }
+
+  // Content script path: ask background worker
+  try {
+    const res = await sendRuntimeMessage<{ granted?: boolean }>({
+      type: 'CHECK_HOST_PERMISSIONS',
+      origins,
     });
+    return Boolean(res?.granted);
   } catch {
-    return false;
+    return true;
   }
 }
 
+/**
+ * Requests host permissions when running in an extension page (popup/dashboard/options).
+ * When called from a content script (where permissions.request is unavailable),
+ * opens the extension Options page via the background worker so the user can grant in 1 click.
+ */
 export async function requestHostPermissions(origins: string[]): Promise<boolean> {
-  if (!ext?.permissions?.request) return false;
-  try {
-    return await new Promise<boolean>((resolve) => {
-      const maybePromise: unknown = ext.permissions.request({ origins }, (granted) => {
-        resolve(Boolean(granted));
+  if (ext?.permissions?.request) {
+    try {
+      return await new Promise<boolean>((resolve) => {
+        const maybePromise: unknown = ext.permissions.request({ origins }, (granted) => {
+          resolve(Boolean(granted));
+        });
+        if (maybePromise && typeof (maybePromise as Promise<boolean>).then === 'function') {
+          (maybePromise as Promise<boolean>).then(resolve, () => resolve(false));
+        }
       });
-      if (maybePromise && typeof (maybePromise as Promise<boolean>).then === 'function') {
-        (maybePromise as Promise<boolean>).then(resolve, () => resolve(false));
-      }
-    });
-  } catch {
-    return false;
+    } catch {
+      return false;
+    }
   }
+
+  // Content script fallback: open extension options page via background worker
+  openExtensionPage('options.html?grant=1');
+  return false;
 }
 
+/**
+ * Opens an internal extension HTML page cleanly from BOTH extension pages AND content scripts.
+ */
 export function openExtensionPage(path: string): void {
-  const url = ext.runtime.getURL(path);
-  if (ext.tabs?.create) {
+  const cleanPath = path.replace(/^\/+/, '');
+  if (ext?.tabs?.create) {
+    const url = ext.runtime.getURL(cleanPath);
     ext.tabs.create({ url });
-  } else {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
   }
+
+  // Content script cannot call chrome.tabs.create and Brave/Chrome block window.open(chrome-extension://...)
+  sendRuntimeMessage({ type: 'OPEN_EXTENSION_PAGE', path: cleanPath }).catch(() => {
+    try {
+      window.open(ext.runtime.getURL(cleanPath), '_blank', 'noopener,noreferrer');
+    } catch {
+      // Ignore
+    }
+  });
 }
 
 declare const __APP_VERSION__: string | undefined;

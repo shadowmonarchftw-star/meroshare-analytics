@@ -2,6 +2,7 @@ export interface MarketStatus {
   isOpen: boolean;
   session: 'PRE_OPEN' | 'CONTINUOUS' | 'CLOSED_WEEKEND' | 'CLOSED_HOLIDAY' | 'CLOSED_AFTER_HOURS';
   label: string;
+  countdownLabel: string;
   kathmanduTimeStr: string;
   kathmanduDateStr: string; // YYYY-MM-DD
 }
@@ -58,6 +59,15 @@ export function getKathmanduDateParts(now = new Date()): {
   };
 }
 
+function formatDurationMinutes(totalMins: number): string {
+  const m = Math.max(1, Math.round(totalMins));
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  if (h <= 0) return `${rem}m`;
+  if (rem === 0) return `${h}h`;
+  return `${h}h ${rem}m`;
+}
+
 /**
  * NEPSE trading schedule (Asia/Kathmandu):
  * - Trading Days: Sunday (0) through Thursday (4); Closed Friday (5) & Saturday (6)
@@ -66,13 +76,15 @@ export function getKathmanduDateParts(now = new Date()): {
  */
 export function getNepseMarketStatus(now = new Date(), customHolidays: string[] = []): MarketStatus {
   const kt = getKathmanduDateParts(now);
+  const totalMin = kt.hours * 60 + kt.minutes;
   const hhmm = kt.hours * 100 + kt.minutes;
 
   if (kt.dayOfWeek === 5 || kt.dayOfWeek === 6) {
     return {
       isOpen: false,
       session: 'CLOSED_WEEKEND',
-      label: 'NEPSE Closed (Weekend)',
+      label: 'NEPSE Closed',
+      countdownLabel: 'Opens Sun 11:00 NST',
       kathmanduTimeStr: kt.timeStr,
       kathmanduDateStr: kt.dateStr,
     };
@@ -82,7 +94,8 @@ export function getNepseMarketStatus(now = new Date(), customHolidays: string[] 
     return {
       isOpen: false,
       session: 'CLOSED_HOLIDAY',
-      label: 'NEPSE Closed (Holiday)',
+      label: 'NEPSE Holiday',
+      countdownLabel: 'Public Holiday',
       kathmanduTimeStr: kt.timeStr,
       kathmanduDateStr: kt.dateStr,
     };
@@ -92,7 +105,8 @@ export function getNepseMarketStatus(now = new Date(), customHolidays: string[] 
     return {
       isOpen: true,
       session: 'PRE_OPEN',
-      label: 'NEPSE Pre-Open',
+      label: 'Pre-Open',
+      countdownLabel: `Continuous in ${formatDurationMinutes(11 * 60 - totalMin)}`,
       kathmanduTimeStr: kt.timeStr,
       kathmanduDateStr: kt.dateStr,
     };
@@ -102,30 +116,33 @@ export function getNepseMarketStatus(now = new Date(), customHolidays: string[] 
     return {
       isOpen: true,
       session: 'CONTINUOUS',
-      label: 'NEPSE Open',
+      label: 'NEPSE Live',
+      countdownLabel: `Closes in ${formatDurationMinutes(15 * 60 - totalMin)}`,
       kathmanduTimeStr: kt.timeStr,
       kathmanduDateStr: kt.dateStr,
     };
   }
 
+  const countdownLabel =
+    totalMin < 11 * 60
+      ? `Opens in ${formatDurationMinutes(11 * 60 - totalMin)}`
+      : kt.dayOfWeek === 4
+      ? 'Opens Sun 11:00 NST'
+      : 'Opens tomorrow 11:00 NST';
+
   return {
     isOpen: false,
     session: 'CLOSED_AFTER_HOURS',
     label: 'NEPSE Closed',
+    countdownLabel,
     kathmanduTimeStr: kt.timeStr,
     kathmanduDateStr: kt.dateStr,
   };
 }
 
-/**
- * Smart polling TTL in milliseconds:
- * - During live NEPSE hours: refresh every 2 minutes
- * - Outside trading hours: refresh at most once every 3 hours (avoids hammering mirrors 24/7)
- */
 export function getRecommendedLtpTtlMs(now = new Date(), customHolidays: string[] = []): number {
   const status = getNepseMarketStatus(now, customHolidays);
   if (status.isOpen) return 2 * 60 * 1000;
-  // Slightly wider post-close window (15:00-15:20 NST) to capture final closing prices
   const kt = getKathmanduDateParts(now);
   const hhmm = kt.hours * 100 + kt.minutes;
   if (kt.dayOfWeek <= 4 && hhmm > 1500 && hhmm <= 1525 && !customHolidays.includes(kt.dateStr)) {
