@@ -365,18 +365,18 @@ export function PositionSizingPanel({
 
       <div
         style={{
-          background: 'var(--purple-soft)',
-          border: '1px dashed rgba(139,92,246,0.4)',
+          background: 'var(--teal-soft)',
+          border: '1px dashed rgba(20,184,166,0.4)',
           borderRadius: 12,
           padding: 16,
           textAlign: 'center',
         }}
         className="ms-num"
       >
-        <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', fontWeight: 700, color: 'var(--purple)' }}>
+        <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', fontWeight: 700, color: 'var(--teal)' }}>
           Optimal Units to Buy
         </div>
-        <div style={{ fontSize: '1.85rem', fontWeight: 800, color: 'var(--purple)', marginTop: 4 }}>
+        <div style={{ fontSize: '1.85rem', fontWeight: 800, color: 'var(--teal)', marginTop: 4 }}>
           {formatNumber(res.units, numberFormat)}
         </div>
         <div style={{ fontSize: '0.78rem', color: 'var(--text-dim)', marginTop: 8 }}>

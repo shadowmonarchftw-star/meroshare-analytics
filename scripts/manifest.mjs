@@ -1,12 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const CORE_HOST_PERMISSIONS = [
+export const ALL_HOST_PERMISSIONS = [
   'https://meroshare.cdsc.com.np/*',
   'https://webbackend.cdsc.com.np/*',
-];
-
-export const OPTIONAL_HOST_PERMISSIONS = [
   'https://fix-previous-ltp.vercel.app/*',
   'https://fixes.netlify.app/*',
   'https://fixes-5elg.onrender.com/*',
@@ -22,7 +19,7 @@ export function createManifest(target, version) {
     short_name: 'MS Tracker',
     version,
     description:
-      'Privacy-first portfolio analytics, NEPSE tax/fee calculators, family BOID consolidation, IPO/ASBA tracking, and alerts for Mero Share Nepal.',
+      'Institutional-grade portfolio analytics, NEPSE tax/fee engine, family BOID consolidation, heatmap, IPO/ASBA tracking, and live alerts for Mero Share Nepal.',
     author: 'shadowmonarchftw-star',
     homepage_url: 'https://github.com/shadowmonarchftw-star/meroshare-analytics',
     icons: {
@@ -46,8 +43,7 @@ export function createManifest(target, version) {
     permissions: isFirefox
       ? ['storage', 'alarms', 'notifications']
       : ['storage', 'alarms', 'notifications', 'sidePanel'],
-    host_permissions: CORE_HOST_PERMISSIONS,
-    optional_host_permissions: OPTIONAL_HOST_PERMISSIONS,
+    host_permissions: ALL_HOST_PERMISSIONS,
     background: isFirefox
       ? {
           scripts: ['background.js'],

@@ -2,11 +2,13 @@ import { useMemo, useState } from 'preact/hooks';
 import { computeRebalanceDeltas, type PortfolioMetrics } from '../../finance/analytics';
 import { calculateXirr, summarizeRealizedLedger, type CashFlow } from '../../finance/taxEngine';
 import type {
+  InvestorType,
   NumberFormatMode,
   PurchaseLot,
   TransactionRecord,
 } from '../../shared/types';
 import { formatCurrency, formatPercent, maskText } from '../../shared/format';
+import { StressTestCard } from './StressTestCard';
 import { IconPlus } from './Icons';
 
 interface Props {
@@ -15,6 +17,8 @@ interface Props {
   transactions: TransactionRecord[];
   waccData: Record<string, number>;
   targetSectorWeights: Record<string, number>;
+  portfolioGoal: number;
+  investorType: InvestorType;
   numberFormat: NumberFormatMode;
   hiddenNumbers: boolean;
   hiddenNames: boolean;
@@ -29,6 +33,8 @@ export function AnalyticsRiskTab({
   transactions,
   waccData,
   targetSectorWeights,
+  portfolioGoal,
+  investorType,
   numberFormat,
   hiddenNumbers,
   hiddenNames,
@@ -106,6 +112,15 @@ export function AnalyticsRiskTab({
 
   return (
     <div>
+      {/* Market & Sector Stress Test Simulator */}
+      <StressTestCard
+        metrics={metrics}
+        portfolioGoal={portfolioGoal}
+        investorType={investorType}
+        numberFormat={numberFormat}
+        hiddenNumbers={hiddenNumbers}
+      />
+
       {/* Risk & Health + Tax / XIRR Row */}
       <div className="ms-grid two">
         {/* Quantitative Risk & HHI Card */}
