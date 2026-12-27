@@ -6,6 +6,7 @@ import { formatCurrency, formatPercent } from '../shared/format';
 import { computePortfolioMetrics } from '../finance/analytics';
 import { loadAccountData, loadGlobalState } from '../storage/repository';
 import { detectBoidFromDomOrSession } from '../sync/domScraper';
+import { isSyncOverlayLocked } from '../sync/syncEngine';
 
 const PANEL_HOST_ID = 'ms-analytics-shadow-host';
 const SUMMARY_BAR_ID = 'ms-portfolio-summary-host';
@@ -189,6 +190,11 @@ async function renderPortfolioSummaryBar(): Promise<void> {
 }
 
 function handleRouteChange(): void {
+  // Never unmount the dashboard overlay while a silent sync is running behind it
+  if (isSyncOverlayLocked()) {
+    return;
+  }
+
   const hash = window.location.hash;
   if (hash.includes('/login')) {
     userDismissedDashboard = false;
@@ -219,18 +225,27 @@ function handleRouteChange(): void {
   }
 }
 
-// Event-driven SPA routing + debounced MutationObserver (replaces legacy 1-second setInterval polling)
+// Event-driven SPA routing + debounced MutationObserver
 let observerTimer: number | null = null;
 const observer = new MutationObserver(() => {
   if (!isExtensionContextValid()) {
     observer.disconnect();
     return;
   }
+  if (isSyncOverlayLocked()) return;
   if (observerTimer) window.clearTimeout(observerTimer);
   observerTimer = window.setTimeout(() => {
-    if (window.location.hash.includes('/dashboard') && !userDismissedDashboard && !document.getElementById(PANEL_HOST_ID)) {
+    if (isSyncOverlayLocked()) return;
+    if (
+      window.location.hash.includes('/dashboard') &&
+      !userDismissedDashboard &&
+      !document.getElementById(PANEL_HOST_ID)
+    ) {
       mountDashboardOverlay();
-    } else if (window.location.hash.includes('/portfolio') && !document.getElementById(SUMMARY_BAR_ID)) {
+    } else if (
+      window.location.hash.includes('/portfolio') &&
+      !document.getElementById(SUMMARY_BAR_ID)
+    ) {
       renderPortfolioSummaryBar().catch(() => {});
     }
   }, 350);
