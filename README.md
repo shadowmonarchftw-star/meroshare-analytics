@@ -1,181 +1,77 @@
-# Mero Share Integrated Stock Tracker
+# Mero Share Integrated Stock Tracker (v4.0)
 
 <p align="center">
   <img src="assets/icon-128.png" width="128" height="128" alt="Mero Share Tracker Logo">
 </p>
 
 <p align="center">
-  <strong>Enhanced portfolio tracking for Mero Share Nepal</strong><br>
-  Real-time insights, G/L calculations, sector analysis, and more.
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Firefox-Compatible-FF7139?logo=firefox" alt="Firefox">
-  <img src="https://img.shields.io/badge/Edge-Compatible-0078D7?logo=microsoftedge" alt="Edge">
-  <img src="https://img.shields.io/badge/Chrome-Compatible-4285F4?logo=googlechrome" alt="Chrome">
-  <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
+  <strong>Privacy-first portfolio analytics, NEPSE tax/fee engine, family BOID consolidation, and live alerts for Mero Share Nepal</strong><br>
+  Built with TypeScript + Preact + Vite for <strong>Chrome MV3</strong>, <strong>Edge</strong>, and <strong>Firefox MV3</strong>.
 </p>
 
 ---
 
-## ✨ Professional Features
+## ✨ What's Included in v4.0
 
-### 📊 Advanced Analytics
-- **🚀 Real-time Portfolio Dashboard** - Comprehensive view with instant P/L calculations.
-- **🏭 Sector Profit Analysis** - Visualization showing which industries are driving your earnings.
-- **📊 Health Score & Concentration** - Identify risk with automatic concentration alerts and portfolio health gauge.
-- **🔔 Corporate Action Tracker** - Automated background monitoring for Dividends, Bonus, and Right shares via ShareSansar.
+### 📊 Portfolio Intelligence & Extension UX
+- **Unified Live-LTP Analytics** — Every KPI card, chart, weight, and export calculates from a single live-enriched source of truth.
+- **Today's Portfolio P/L & Live Toolbar Badge** — Track real-time daily gains/losses (Rs. and %) right on the dashboard, toolbar popup, and browser icon badge.
+- **Standalone Offline Dashboard & Side Panel / Sidebar** — Analyze your portfolio, run simulators, and inspect family holdings anytime—even when Mero Share is logged out or offline.
+- **Family Consolidated View (Multi-BOID)** — Manage multiple family Mero Share accounts with custom labels, blended weighted WACC, per-account breakdown, and background alerts/snapshots across all accounts.
+- **Portfolio Equity Curve** — Interactive 7D / 1M / 3M / 6M / 1Y / ALL chart tracking Portfolio Value vs. Invested Capital, Max Drawdown, and optional NEPSE Index overlay.
+- **Nepali (Lakh/Crore) & International Numbering** — Switch seamlessly between `Rs. 12,34,567` (Lakhs/Crores) and `Rs. 1,234,567`.
 
-### 🛠️ Trading Tools
-- **🧮 Profit Simulator (Exit Planner)** - Calculate net profit after NEPSE commission, SEBON fees, DP fees, and CGT.
-- **📏 Position Sizing Calculator** - Built-in risk management tool to calculate optimal buy units based on your entry/stop-loss.
-- **📉 WACC Simulator (Average Down)** - Plan your next buy with a simulator that accounts for multi-tier NEPSE fees.
-- **📈 Nepsense Charting** - Quick access to technical charts on Nepsense.com for every scrip in your holdings.
-- **🔔 Local Price Alerts** - Background monitoring and desktop notifications for your target prices.
-- **🎁 Bonus Share Tracker** - Log pending bonus scrips and see your **Adjusted WACC** instantly.
-- **📝 Script-Specific Notes** - Add custom reminders and strategies for every holding.
+### 🧮 NEPSE Tax, Fee & Planning Engine
+- **Exit Planner (5% / 7.5% / 10% CGT)** — Exact SEBON brokerage slabs (`0.36%` down to `0.24%`, min Rs. 10), SEBON fee (`0.015%`), DP fee (`Rs. 25`), and exact CGT tier selection.
+- **Lot-Level CGT & LTCG Countdown** — Track purchase dates to separate Short-Term (`7.5%`) vs. Long-Term (`>365 days`, `5%`) units and calculate exact rupee tax savings from holding past 365 days.
+- **Net Walk-Away Value, Realized P/L & XIRR** — See true after-fee, after-tax liquidation value plus Newton-Raphson annualized XIRR.
+- **True Breakeven & 20% Net Goal Solver** — Solves exact exit prices accounting for tiered fees and CGT.
+- **WACC Simulator, Pending Bonus Adjusted WACC & Position Sizing** — Average-down simulator, displayed Adj. WACC in holdings, and fixed-fractional risk sizing.
+- **Sector Rebalancing Planner & HHI Diversification Score** — Set target sector weights and see exact buy/trim rupee deltas.
 
-### 🕉️ Vedic & Lunar Analytics
-- **🪐 Vimshottari Dasha Timeline** - Precise 120-year planetary cycle calculation from birth.
-- **📈 Personalized Stock Guidance** - Multi-layered investment advice based on Lagna, Nakshatra, and real-time transits.
-- **🌙 High-Precision Lunar Data** - Accurate Rashi, Nakshatra (with Pada), Tithi, and Vara calculations for Nepal.
-- **✨ Cosmic Vibe Scoring** - Real-time mood indicators for every stock in your portfolio based on lunar alignments.
+### 🔔 Corporate Actions, IPO/ASBA & Alerts
+- **Smart Corporate Action Projections** — Calculates your exact expected bonus shares, net cash dividend (after 5% dividend tax), right share cash needed, book-closure countdown, and post-adjustment theoretical price.
+- **IPO / ASBA Analytics** — Syncs open issues and application report to calculate your real IPO allotment hit rate and blocked ASBA cash.
+- **Multi-Alert Center & Watchlist** — Unlimited alerts per scrip (Price Above, Price Below, Daily +%/−% Move, ±10% Circuit Breaker) plus a non-owned scrip Watchlist.
+- **Broker TMS Launch & Research Links** — Configure your NEPSE Broker Number (e.g., `58` → `tms58.nepsetms.com.np`) plus 1-click links to Nepsense, NEPSE Official, ShareSansar, NepseAlpha, and Chukul.
 
-### ⚡ User Experience
-- **📋 Export PDF & CSV** - Generate professional PDF reports or download raw CSV data for Excel analysis.
-- **📂 Data Portability** - One-click JSON backup and restore for all your notes, alerts, and settings.
-- **🕵️ Privacy Mode** - Hide sensitive numbers with one click for screen sharing.
-- **🌙 Pro Dark Theme** - Sleek, terminal-grade interface designed for long trading sessions.
-- **🔄 Smart Sync** - Seamless integration with MeroShare's own WACC and Portfolio data.
-
----
-
-> [!IMPORTANT]
-> **Prerequisite**: You must have completed **My Purchase Source** in MeroShare for all pending stocks to ensure accurate G/L and WACC calculations.
-
-## 📦 Installation
-
-### 🦊 Firefox
-1. Download the `meroshare-analytics-v3.0.0.zip` from the latest release.
-2. Go to `about:addons` in Firefox.
-3. Click the gear icon (⚙️) and select **"Install Add-on From File..."**.
+### 🔒 Privacy, Security & Portability
+- **Zero-Server Architecture & Shadow DOM Isolation** — No publisher backend, zero external Google Fonts or CDN scripts, zero inline event handlers, and strict Mero Share API allowlisting.
+- **AES-GCM 256-bit Encrypted Backups** — Export and restore password-encrypted JSON backups (PBKDF2 SHA-256 + AES-GCM) alongside backward-compatible legacy v3 JSON restore.
+- **Optional Host Permissions** — Third-party LTP mirrors and ShareSansar are requested on-demand rather than upfront.
+- **Opt-In Vedic Jyotish Tab** — Optional, per-BOID Sidereal Rashi, Nakshatra, Lagna, Panchang, and Vimshottari Dasha tab (disabled by default; enable in Settings).
 
 ---
 
-### 🌐 Microsoft Edge
-1. Download or clone this repository.
-2. Go to `edge://extensions/` in your address bar.
-3. Enable "Developer mode" (toggle in bottom-left corner).
-4. Click "Load unpacked" and select the extension folder.
+## 🛠️ Build & Development
+
+Requires **Node.js 20+**.
+
+```bash
+npm install
+
+# Typecheck, run Vitest suite, build Chrome + Firefox MV3, and run Mozilla web-ext lint
+npm run check
+
+# Build unpacked extensions into dist/chrome and dist/firefox
+npm run build
+
+# Package release zips for Chrome Web Store, Firefox AMO, and AMO source review into releases/
+npm run package
+```
+
+### Load Unpacked Locally
+- **Chrome / Edge**: Open `chrome://extensions/` (or `edge://extensions/`), enable **Developer mode**, click **Load unpacked**, and select `dist/chrome`.
+- **Firefox**: Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on...**, and select `dist/firefox/manifest.json`.
 
 ---
 
-### 🔵 Google Chrome
-1. Download or clone this repository:
-   ```bash
-   git clone https://github.com/shadowmonarchftw-star/meroshare-analytics.git
-   ```
-2. Open Chrome and navigate to `chrome://extensions/`
-3. Enable "Developer mode" (toggle in top-right corner).
-4. Click "Load unpacked" and select the extension folder.
-
----
-
-## 🚀 Usage
-
-### 📸 Visual Overview
-
-![Portfolio Analytics Preview](assets/dashboard-preview.png)
-
-### Getting Started
-1. Log in to [Mero Share](https://meroshare.cdsc.com.np)
-2. Click on the **"Dashboard"** item in the main sidebar (it's the very first item).
-3. The custom Integrated Analytics Dashboard will load automatically.
-4. Hit the **Sync** button to gather your latest scrips and WACC data seamlessly.
-
-> [!TIP]
-> **Troubleshooting**: If the analytics dashboard doesn't load immediately or shows the original MeroShare view, simply **refresh the page**.
-
-### Pro Investor Tips
-- **Exit Planning**: Click the 🧮 icon on any stock to see your net profit *after* taxes and commissions before you sell.
-- **Risk Management**: Use the **Size** button (📏) to calculate proper position sizing based on your allowed risk percentage.
-- **Corporate Actions**: Look for **DIV** or **RIGHT** badges in your portfolio table. Click the 🔔 icon in the header for a detailed summary.
-- **Average Down**: Use the **WACC icon** (📉) to see how buying more shares will affect your average price, including all hidden fees.
-- **Technical Analysis**: Click the **Chart icon** (📈) to jump straight to Nepsense.com for detailed charting.
-- **Bonus Credit**: Click the 🎁 icon to log pending shares from auctions or bonuses to see your **Adjusted WACC** immediately.
-- **Price Alerts**: Set alerts via the 🔔 icon. The extension monitors prices in the background even when the dashboard is closed!
-- **Data Privacy**: Click the 🕵️ visibility icon to mask your portfolio values instantly.
-
----
-
-## 🔒 100% Privacy Guarantee
-
-We take your financial privacy seriously. Unlike many other trackers, this extension is built on a **Zero-Server Architecture**:
-
-- **Local Storage**: Your portfolio, notes, and alerts stay **strictly on your computer**.
-- **No Publisher Backend**: We do not run our own database or analytics service for your portfolio data.
-- **Open Source**: Review the code for yourself on GitHub to see exactly how your data is handled.
-- **Safe Authentication**: Uses your existing Mero Share session—we never ask for or store your passwords.
-
-For more details, read our full [Privacy Policy](PRIVACY_POLICY.md).
-For Chrome submission prep, use the [Chrome Store Publishing Guide](CHROME_STORE_PUBLISHING.md).
-
----
-
-## 🛠️ Technical Details
-
-### Permissions Used
-| Permission | Purpose |
-|------------|---------|
-| `storage` | Persistent local storage for portfolio, alerts, and history |
-| `alarms` | Background engine for periodic LTP updates & snapshots |
-| `notifications` | Desktop alerts for price target triggers |
-
-### Supported Sites
-- `https://meroshare.cdsc.com.np/*`
-- `https://www.sharesansar.com/*` (for corporate actions data)
-
----
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit issues and pull requests.
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
----
+## 📄 Documentation & Policies
+- [Privacy Policy](PRIVACY_POLICY.md)
+- [Store Publishing Guide (Chrome Web Store & Firefox AMO)](CHROME_STORE_PUBLISHING.md)
+- [MIT License](LICENSE)
 
 ---
 
 ## ⚖️ Legal Disclaimer
-
-**Mero Share Integrated Stock Tracker** is an open-source tool provided for educational and personal portfolio tracking purposes only.
-
-1. **"As-Is" Basis**: This software is provided "as is" without any warranties.
-2. **Financial Advice**: **NOT FINANCIAL ADVICE.** All trading involves risk. The author is not responsible for any financial losses.
-3. **Astrology**: The "Vedic Jyotish" and "Cosmic Vibe" features are for **entertainment purposes only**.
-4. **Forks**: We are not responsible for code or security in third-party versions/forks.
-
----
-
-## 👨‍💻 Author
-
-**shadowmonarchftw-star**
-
-- GitHub: [@shadowmonarchftw-star](https://github.com/shadowmonarchftw-star)
-
----
-
-<p align="center">
-  Made with ❤️ for Nepali investors
-</p>
+Provided "as-is" for educational and personal portfolio tracking purposes only. **Not financial advice.** Optional Vedic/astrology insights are for entertainment purposes only.

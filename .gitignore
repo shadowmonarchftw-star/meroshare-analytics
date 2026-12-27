@@ -1,27 +1,20 @@
-# Dependencies
-node_modules/
-
-# Build artifacts
-*.zip
-dist/
-
-# OS files
+# OS
 .DS_Store
 Thumbs.db
 
-# IDE files
-.idea/
+# Dependencies & Build
+node_modules/
+dist/
+releases/
+coverage/
+*.zip
+*.xpi
+*.crx
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor
 .vscode/
-*.swp
-*.swo
-
-# Backup files
-*.bak
-*.backup
-icon-original.png
-
-# Claude/AI artifacts
-.claude/
-
-## Mac os
-Mero Share Integrated Stock Trackerpackage.sh
+.idea/

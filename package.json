@@ -1,0 +1,30 @@
+{
+  "name": "meroshare-analytics",
+  "version": "4.0.0",
+  "description": "Privacy-first portfolio analytics, NEPSE tax/fee engine, family BOID consolidation, IPO/ASBA tracker, and live alerts for Mero Share Nepal (Chrome & Firefox MV3).",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:chrome": "node scripts/build.mjs --target=chrome",
+    "build:firefox": "node scripts/build.mjs --target=firefox",
+    "package": "node scripts/build.mjs --zip",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint:firefox": "web-ext lint --source-dir dist/firefox",
+    "check": "npm run typecheck && npm run test && npm run build && npm run lint:firefox"
+  },
+  "dependencies": {
+    "preact": "^10.25.4"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.299",
+    "@types/node": "^22.10.0",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5",
+    "web-ext": "^8.3.0"
+  }
+}

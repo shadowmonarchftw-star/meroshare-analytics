@@ -1,0 +1,339 @@
+import { sendRuntimeMessage } from '../shared/browser';
+import { ALLOWED_MEROSHARE_API_PREFIX, resolveSector } from '../shared/constants';
+import type { Holding, IpoApplication, OpenIssue, PurchaseLot } from '../shared/types';
+
+export function getMeroShareAuthToken(): string | null {
+  try {
+    return (
+      sessionStorage.getItem('Authorization') ||
+      sessionStorage.getItem('authorization') ||
+      sessionStorage.getItem('token') ||
+      sessionStorage.getItem('accessToken') ||
+      localStorage.getItem('Authorization') ||
+      localStorage.getItem('authorization') ||
+      localStorage.getItem('token')
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function callMeroShareApi<T = Record<string, unknown>>(
+  endpoint: string,
+  options: { method?: 'GET' | 'POST'; payload?: Record<string, unknown> } = {}
+): Promise<T> {
+  const token = getMeroShareAuthToken();
+  if (!token) {
+    throw new Error('Not logged in to Mero Share or session expired.');
+  }
+
+  const cleanEndpoint = endpoint.replace(/^\/+/, '');
+  const url = `${ALLOWED_MEROSHARE_API_PREFIX}meroShare/${cleanEndpoint}`;
+  const method = options.method ?? 'POST';
+  const body = method === 'POST' ? JSON.stringify(options.payload ?? {}) : undefined;
+
+  // Attempt 1: Direct fetch inside page context
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const resp = await fetch(url, {
+        method,
+        headers: {
+          Accept: 'application/json, text/plain, */*',
+          Authorization: token,
+          ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body,
+        signal: controller.signal,
+      });
+
+      if (resp.ok) {
+        return (await resp.json()) as T;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Fall back to allowlisted background proxy
+  }
+
+  // Attempt 2: Background allowlisted proxy
+  const proxyRes = await sendRuntimeMessage<{
+    ok: boolean;
+    status?: number;
+    text?: string;
+    error?: string;
+  }>({
+    type: 'FETCH_MEROSHARE',
+    url,
+    method,
+    headers: { Authorization: token },
+    body,
+  });
+
+  if (!proxyRes || !proxyRes.ok) {
+    throw new Error(
+      proxyRes?.error ||
+        `MeroShare API HTTP ${proxyRes?.status ?? 'ERR'} on ${cleanEndpoint}`
+    );
+  }
+
+  return JSON.parse(proxyRes.text || '{}') as T;
+}
+
+export interface OwnDetailResult {
+  boid: string;
+  clientName?: string;
+  dpName?: string;
+  dob?: string;
+}
+
+export async function fetchOwnDetail(): Promise<OwnDetailResult | null> {
+  // MeroShare ownDetail/ is GET (fall back to POST if server expects POST)
+  let raw: Record<string, unknown> | null = null;
+  try {
+    raw = await callMeroShareApi<Record<string, unknown>>('ownDetail/', { method: 'GET' });
+  } catch {
+    try {
+      raw = await callMeroShareApi<Record<string, unknown>>('ownDetail/', { method: 'POST', payload: {} });
+    } catch {
+      return null;
+    }
+  }
+
+  if (!raw) return null;
+  const obj = (raw.object && typeof raw.object === 'object'
+    ? (raw.object as Record<string, unknown>)
+    : raw) as Record<string, unknown>;
+
+  const boid = String(obj.demat ?? obj.boid ?? obj.clientCode ?? '').trim();
+  if (!/^\d{16}$/.test(boid)) return null;
+
+  const dobRaw = obj.dob ?? obj.dateOfBirth ?? obj.birthDate;
+  const dob = typeof dobRaw === 'string' && dobRaw.trim() ? dobRaw.trim().slice(0, 10) : undefined;
+  const clientName = typeof obj.name === 'string' ? obj.name.trim() : undefined;
+  const dpName = typeof obj.dpName === 'string' ? obj.dpName.trim() : undefined;
+
+  return { boid, clientName, dpName, dob };
+}
+
+export async function fetchPortfolioViaApi(
+  boid: string,
+  scripDirectory?: Record<string, { sector: string }>
+): Promise<Holding[]> {
+  const results: Holding[] = [];
+  let page = 1;
+  const size = 200;
+
+  while (page <= 20) {
+    const res = await callMeroShareApi<Record<string, unknown>>('View/myPortfolio/', {
+      method: 'POST',
+      payload: {
+        sortBy: 'script',
+        demat: [boid],
+        clientCode: boid,
+        page,
+        size,
+        sortAsc: true,
+      },
+    });
+
+    const list = (res.meroShareMyPortfolio ?? res.content ?? []) as Array<Record<string, unknown>>;
+    if (!Array.isArray(list) || list.length === 0) break;
+
+    for (const p of list) {
+      const symbol = String(p.script ?? p.scrip ?? '').trim().toUpperCase();
+      const units = parseFloat(String(p.currentBalance ?? 0)) || 0;
+      if (!symbol || units <= 0) continue;
+
+      const ltp = parseFloat(String(p.lastTransactionPrice ?? 0)) || 0;
+      const prevClose = parseFloat(String(p.previousClosingPrice ?? p.lastTransactionPrice ?? 0)) || ltp;
+      const value = parseFloat(String(p.valueOfLastTransPrice ?? 0)) || units * ltp;
+      const sector = resolveSector(
+        symbol,
+        [p.sector as string, p.sectorName as string, p.companyType as string],
+        scripDirectory
+      );
+
+      results.push({
+        symbol,
+        companyName: typeof p.scriptDesc === 'string' ? p.scriptDesc.trim() : undefined,
+        units,
+        prevClose,
+        ltp,
+        value,
+        cost: 0,
+        investment: 0,
+        gainLoss: 0,
+        sector,
+      });
+    }
+
+    if (list.length < size) break;
+    page++;
+  }
+
+  return results;
+}
+
+export async function fetchWaccAndLotsViaApi(boid: string): Promise<{
+  waccMap: Record<string, number>;
+  lots: PurchaseLot[];
+}> {
+  const waccMap: Record<string, number> = {};
+  const lots: PurchaseLot[] = [];
+  let page = 1;
+  const size = 200;
+
+  while (page <= 25) {
+    const res = await callMeroShareApi<Record<string, unknown>>('View/myPurchase/', {
+      method: 'POST',
+      payload: {
+        demat: [boid],
+        clientCode: boid,
+        page,
+        size,
+        sortAsc: true,
+        searchSpec: [],
+      },
+    });
+
+    const list = (res.meroShareMyPurchase ?? res.content ?? []) as Array<Record<string, unknown>>;
+    if (!Array.isArray(list) || list.length === 0) break;
+
+    for (const item of list) {
+      const sym = String(item.scrip ?? item.script ?? '').trim().toUpperCase();
+      const rate = parseFloat(String(item.userWacc ?? item.wacc ?? item.purchasePrice ?? 0)) || 0;
+      if (sym && rate > 0) {
+        waccMap[sym] = rate;
+      }
+
+      // Extract lot date & quantity if present in response
+      const qty = parseFloat(String(item.quantity ?? item.units ?? item.currentBalance ?? 0)) || 0;
+      const rawDate = String(item.transactionDate ?? item.purchaseDate ?? item.createdDate ?? '').slice(0, 10);
+      if (sym && qty > 0 && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+        lots.push({
+          id: `${sym}_${rawDate}_${qty}_${rate}`,
+          symbol: sym,
+          purchaseDate: rawDate,
+          units: qty,
+          rate: rate || 100,
+          source: 'Secondary',
+        });
+      }
+    }
+
+    if (list.length < size) break;
+    page++;
+  }
+
+  return { waccMap, lots };
+}
+
+function normalizeIpoStatus(raw: string): IpoApplication['status'] {
+  const s = raw.toLowerCase();
+  if (s.includes('not allot') || s.includes('unallot')) return 'Not Allotted';
+  if (s.includes('allot')) return 'Allotted';
+  if (s.includes('reject') || s.includes('block failed')) return 'Rejected';
+  if (s.includes('verif')) return 'Verified';
+  if (s.includes('pend') || s.includes('submit')) return 'Pending';
+  return 'Unknown';
+}
+
+export async function fetchAsbaDataViaApi(): Promise<{
+  applications: IpoApplication[];
+  openIssues: OpenIssue[];
+}> {
+  const applications: IpoApplication[] = [];
+  const openIssues: OpenIssue[] = [];
+
+  // 1. Active / Open Issues (My ASBA -> Apply for Issue)
+  try {
+    const issueRes = await callMeroShareApi<Record<string, unknown>>(
+      'companyShare/applicableIssue/',
+      {
+        method: 'POST',
+        payload: {
+          filterFieldParams: [
+            { key: 'companyIssue.companyISIN.script', alias: 'Scrip' },
+            { key: 'companyIssue.companyISIN.company.name', alias: 'Company Name' },
+          ],
+          page: 1,
+          size: 50,
+          searchRoleViewConstants: 'VIEW_APPLICABLE_SHARE',
+          filterDateParams: [],
+        },
+      }
+    );
+
+    const list = (issueRes.object ?? issueRes.content ?? []) as Array<Record<string, unknown>>;
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        const companyName = String(item.companyName ?? '').trim();
+        if (!companyName) continue;
+        openIssues.push({
+          id: String(item.companyShareId ?? item.id ?? companyName),
+          companyName,
+          symbol: typeof item.scrip === 'string' ? item.scrip.toUpperCase() : undefined,
+          shareType: String(item.shareTypeName ?? item.subGroup ?? 'IPO'),
+          shareGroup: typeof item.shareGroupName === 'string' ? item.shareGroupName : undefined,
+          issueOpenDate: typeof item.issueOpenDate === 'string' ? item.issueOpenDate : undefined,
+          issueCloseDate: typeof item.issueCloseDate === 'string' ? item.issueCloseDate : undefined,
+          minUnit: Number(item.minUnit) || undefined,
+          maxUnit: Number(item.maxUnit) || undefined,
+          shareValue: Number(item.shareValue) || 100,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 2. Application Report History
+  try {
+    const appRes = await callMeroShareApi<Record<string, unknown>>(
+      'applicantForm/active/search/',
+      {
+        method: 'POST',
+        payload: {
+          filterFieldParams: [
+            { key: 'companyShare.companyIssue.companyISIN.script', alias: 'Scrip' },
+            { key: 'companyShare.companyIssue.companyISIN.company.name', alias: 'Company Name' },
+          ],
+          page: 1,
+          size: 100,
+          searchRoleViewConstants: 'VIEW_APPLICANT_FORM_COMPLETE',
+          filterDateParams: [],
+        },
+      }
+    );
+
+    const list = (appRes.object ?? appRes.content ?? []) as Array<Record<string, unknown>>;
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        const companyName = String(item.companyName ?? '').trim();
+        if (!companyName) continue;
+        const statusName = String(item.statusName ?? item.meroshareRemark ?? '');
+        const appliedUnits = Number(item.appliedKitta) || 0;
+        const allottedUnits = Number(item.receivedKitta) || 0;
+        const appliedAmount = Number(item.amount) || appliedUnits * 100;
+        applications.push({
+          id: String(item.applicantFormId ?? `${companyName}_${item.appliedDate ?? ''}`),
+          companyName,
+          symbol: typeof item.scrip === 'string' ? item.scrip.toUpperCase() : undefined,
+          shareType: String(item.shareTypeName ?? 'IPO'),
+          appliedUnits,
+          allottedUnits,
+          appliedAmount,
+          status: allottedUnits > 0 ? 'Allotted' : normalizeIpoStatus(statusName),
+          appliedDate: typeof item.appliedDate === 'string' ? item.appliedDate.slice(0, 10) : undefined,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  return { applications, openIssues };
+}
