@@ -32,7 +32,7 @@ export async function callMeroShareApi<T = Record<string, unknown>>(
   const method = options.method ?? 'POST';
   const body = method === 'POST' ? JSON.stringify(options.payload ?? {}) : undefined;
 
-  // Attempt 1: Direct fetch inside page context
+  // Attempt 1: Direct fetch inside MeroShare origin (carries browser session cleanly)
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10_000);
@@ -84,19 +84,22 @@ export async function callMeroShareApi<T = Record<string, unknown>>(
 
 export interface OwnDetailResult {
   boid: string;
+  clientCode: string; // MeroShare DP clientCode (distinct from 16-digit demat/BOID!)
   clientName?: string;
   dpName?: string;
   dob?: string;
 }
 
 export async function fetchOwnDetail(): Promise<OwnDetailResult | null> {
-  // MeroShare ownDetail/ is GET (fall back to POST if server expects POST)
   let raw: Record<string, unknown> | null = null;
   try {
     raw = await callMeroShareApi<Record<string, unknown>>('ownDetail/', { method: 'GET' });
   } catch {
     try {
-      raw = await callMeroShareApi<Record<string, unknown>>('ownDetail/', { method: 'POST', payload: {} });
+      raw = await callMeroShareApi<Record<string, unknown>>('ownDetail/', {
+        method: 'POST',
+        payload: {},
+      });
     } catch {
       return null;
     }
@@ -107,125 +110,182 @@ export async function fetchOwnDetail(): Promise<OwnDetailResult | null> {
     ? (raw.object as Record<string, unknown>)
     : raw) as Record<string, unknown>;
 
-  const boid = String(obj.demat ?? obj.boid ?? obj.clientCode ?? '').trim();
+  const boid = String(obj.demat ?? obj.boid ?? '').trim();
   if (!/^\d{16}$/.test(boid)) return null;
+
+  // MeroShare View/myPortfolio/ expects `clientCode` from ownDetail (e.g. "13700" or DP prefix)
+  const rawClientCode = String(obj.clientCode ?? obj.dpCode ?? '').trim();
+  const clientCode = rawClientCode || boid.slice(0, 8);
 
   const dobRaw = obj.dob ?? obj.dateOfBirth ?? obj.birthDate;
   const dob = typeof dobRaw === 'string' && dobRaw.trim() ? dobRaw.trim().slice(0, 10) : undefined;
   const clientName = typeof obj.name === 'string' ? obj.name.trim() : undefined;
   const dpName = typeof obj.dpName === 'string' ? obj.dpName.trim() : undefined;
 
-  return { boid, clientName, dpName, dob };
+  return { boid, clientCode, clientName, dpName, dob };
 }
 
 export async function fetchPortfolioViaApi(
   boid: string,
+  clientCode?: string,
   scripDirectory?: Record<string, { sector: string }>
 ): Promise<Holding[]> {
   const results: Holding[] = [];
-  let page = 1;
-  const size = 200;
+  const candidateCodes = Array.from(
+    new Set([clientCode, boid.slice(0, 8), boid].filter((c): c is string => Boolean(c)))
+  );
 
-  while (page <= 20) {
-    const res = await callMeroShareApi<Record<string, unknown>>('View/myPortfolio/', {
-      method: 'POST',
-      payload: {
-        sortBy: 'script',
-        demat: [boid],
-        clientCode: boid,
-        page,
-        size,
-        sortAsc: true,
-      },
-    });
+  for (const code of candidateCodes) {
+    let page = 1;
+    const size = 200;
+    results.length = 0;
 
-    const list = (res.meroShareMyPortfolio ?? res.content ?? []) as Array<Record<string, unknown>>;
-    if (!Array.isArray(list) || list.length === 0) break;
+    try {
+      while (page <= 20) {
+        const res = await callMeroShareApi<Record<string, unknown>>('View/myPortfolio/', {
+          method: 'POST',
+          payload: {
+            sortBy: 'script',
+            demat: [boid],
+            clientCode: code,
+            page,
+            size,
+            sortAsc: true,
+          },
+        });
 
-    for (const p of list) {
-      const symbol = String(p.script ?? p.scrip ?? '').trim().toUpperCase();
-      const units = parseFloat(String(p.currentBalance ?? 0)) || 0;
-      if (!symbol || units <= 0) continue;
+        const list = (res.meroShareMyPortfolio ?? res.content ?? []) as Array<
+          Record<string, unknown>
+        >;
+        if (!Array.isArray(list) || list.length === 0) break;
 
-      const ltp = parseFloat(String(p.lastTransactionPrice ?? 0)) || 0;
-      const prevClose = parseFloat(String(p.previousClosingPrice ?? p.lastTransactionPrice ?? 0)) || ltp;
-      const value = parseFloat(String(p.valueOfLastTransPrice ?? 0)) || units * ltp;
-      const sector = resolveSector(
-        symbol,
-        [p.sector as string, p.sectorName as string, p.companyType as string],
-        scripDirectory
-      );
+        for (const p of list) {
+          const symbol = String(p.script ?? p.scrip ?? '').trim().toUpperCase();
+          const units = parseFloat(String(p.currentBalance ?? 0)) || 0;
+          if (!symbol || units <= 0) continue;
 
-      results.push({
-        symbol,
-        companyName: typeof p.scriptDesc === 'string' ? p.scriptDesc.trim() : undefined,
-        units,
-        prevClose,
-        ltp,
-        value,
-        cost: 0,
-        investment: 0,
-        gainLoss: 0,
-        sector,
-      });
+          const ltp = parseFloat(String(p.lastTransactionPrice ?? 0)) || 0;
+          const prevClose =
+            parseFloat(String(p.previousClosingPrice ?? p.lastTransactionPrice ?? 0)) || ltp;
+          const value = parseFloat(String(p.valueOfLastTransPrice ?? 0)) || units * ltp;
+          const sector = resolveSector(
+            symbol,
+            [p.sector as string, p.sectorName as string, p.companyType as string],
+            scripDirectory
+          );
+
+          results.push({
+            symbol,
+            companyName: typeof p.scriptDesc === 'string' ? p.scriptDesc.trim() : undefined,
+            units,
+            prevClose,
+            ltp,
+            value,
+            cost: 0,
+            investment: 0,
+            gainLoss: 0,
+            sector,
+          });
+        }
+
+        if (list.length < size) break;
+        page++;
+      }
+
+      if (results.length > 0) return results;
+    } catch {
+      // Try next clientCode format
     }
-
-    if (list.length < size) break;
-    page++;
   }
 
   return results;
 }
 
-export async function fetchWaccAndLotsViaApi(boid: string): Promise<{
+export async function fetchWaccAndLotsViaApi(
+  boid: string,
+  clientCode?: string
+): Promise<{
   waccMap: Record<string, number>;
   lots: PurchaseLot[];
 }> {
   const waccMap: Record<string, number> = {};
   const lots: PurchaseLot[] = [];
-  let page = 1;
-  const size = 200;
+  const code = clientCode || boid.slice(0, 8);
 
-  while (page <= 25) {
-    const res = await callMeroShareApi<Record<string, unknown>>('View/myPurchase/', {
-      method: 'POST',
-      payload: {
+  // Try MeroShare's primary WACC summary endpoint first, then myPurchase fallback
+  const endpoints = [
+    {
+      path: 'myPurchase/myWacc/',
+      buildPayload: (page: number, size: number) => ({
+        demat: boid,
+        clientCode: code,
+        page,
+        size,
+        sortAsc: true,
+      }),
+    },
+    {
+      path: 'View/myPurchase/',
+      buildPayload: (page: number, size: number) => ({
         demat: [boid],
-        clientCode: boid,
+        clientCode: code,
         page,
         size,
         sortAsc: true,
         searchSpec: [],
-      },
-    });
+      }),
+    },
+  ];
 
-    const list = (res.meroShareMyPurchase ?? res.content ?? []) as Array<Record<string, unknown>>;
-    if (!Array.isArray(list) || list.length === 0) break;
-
-    for (const item of list) {
-      const sym = String(item.scrip ?? item.script ?? '').trim().toUpperCase();
-      const rate = parseFloat(String(item.userWacc ?? item.wacc ?? item.purchasePrice ?? 0)) || 0;
-      if (sym && rate > 0) {
-        waccMap[sym] = rate;
-      }
-
-      // Extract lot date & quantity if present in response
-      const qty = parseFloat(String(item.quantity ?? item.units ?? item.currentBalance ?? 0)) || 0;
-      const rawDate = String(item.transactionDate ?? item.purchaseDate ?? item.createdDate ?? '').slice(0, 10);
-      if (sym && qty > 0 && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
-        lots.push({
-          id: `${sym}_${rawDate}_${qty}_${rate}`,
-          symbol: sym,
-          purchaseDate: rawDate,
-          units: qty,
-          rate: rate || 100,
-          source: 'Secondary',
+  for (const ep of endpoints) {
+    let page = 1;
+    const size = 200;
+    try {
+      while (page <= 25) {
+        const res = await callMeroShareApi<Record<string, unknown>>(ep.path, {
+          method: 'POST',
+          payload: ep.buildPayload(page, size),
         });
-      }
-    }
 
-    if (list.length < size) break;
-    page++;
+        const list = (res.meroShareMyPurchase ?? res.object ?? res.content ?? []) as Array<
+          Record<string, unknown>
+        >;
+        if (!Array.isArray(list) || list.length === 0) break;
+
+        for (const item of list) {
+          const sym = String(item.scrip ?? item.script ?? '').trim().toUpperCase();
+          const rate =
+            parseFloat(String(item.userWacc ?? item.wacc ?? item.waccRate ?? item.purchasePrice ?? 0)) ||
+            0;
+          if (sym && rate > 0) {
+            waccMap[sym] = rate;
+          }
+
+          const qty =
+            parseFloat(String(item.quantity ?? item.units ?? item.currentBalance ?? 0)) || 0;
+          const rawDate = String(
+            item.transactionDate ?? item.purchaseDate ?? item.createdDate ?? ''
+          ).slice(0, 10);
+          if (sym && qty > 0 && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+            lots.push({
+              id: `${sym}_${rawDate}_${qty}_${rate}`,
+              symbol: sym,
+              purchaseDate: rawDate,
+              units: qty,
+              rate: rate || 100,
+              source: 'Secondary',
+            });
+          }
+        }
+
+        if (list.length < size) break;
+        page++;
+      }
+
+      if (Object.keys(waccMap).length > 0) break;
+    } catch {
+      // Try next endpoint
+    }
   }
 
   return { waccMap, lots };
@@ -248,7 +308,6 @@ export async function fetchAsbaDataViaApi(): Promise<{
   const applications: IpoApplication[] = [];
   const openIssues: OpenIssue[] = [];
 
-  // 1. Active / Open Issues (My ASBA -> Apply for Issue)
   try {
     const issueRes = await callMeroShareApi<Record<string, unknown>>(
       'companyShare/applicableIssue/',
@@ -290,7 +349,6 @@ export async function fetchAsbaDataViaApi(): Promise<{
     // Non-fatal
   }
 
-  // 2. Application Report History
   try {
     const appRes = await callMeroShareApi<Record<string, unknown>>(
       'applicantForm/active/search/',
@@ -327,7 +385,8 @@ export async function fetchAsbaDataViaApi(): Promise<{
           allottedUnits,
           appliedAmount,
           status: allottedUnits > 0 ? 'Allotted' : normalizeIpoStatus(statusName),
-          appliedDate: typeof item.appliedDate === 'string' ? item.appliedDate.slice(0, 10) : undefined,
+          appliedDate:
+            typeof item.appliedDate === 'string' ? item.appliedDate.slice(0, 10) : undefined,
         });
       }
     }

@@ -1,6 +1,6 @@
 {
   "name": "meroshare-analytics",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Privacy-first portfolio analytics, NEPSE tax/fee engine, family BOID consolidation, IPO/ASBA tracker, and live alerts for Mero Share Nepal (Chrome & Firefox MV3).",
   "private": true,
   "type": "module",

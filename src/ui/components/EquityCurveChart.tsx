@@ -61,7 +61,6 @@ export function EquityCurveChart({
     const changeAmt = last.value - first.value;
     const changePct = first.value > 0 ? (changeAmt / first.value) * 100 : 0;
 
-    // Max drawdown
     let peak = series[0].value;
     let maxDrawdown = 0;
     for (const p of series) {
@@ -80,41 +79,46 @@ export function EquityCurveChart({
     return (
       <div className="ms-card" style={{ marginBottom: 20 }}>
         <div className="ms-card-title">
-          <span>Portfolio Equity Curve</span>
-          <span className="ms-pill info">Auto-recorded daily</span>
+          <span>Performance</span>
+          <span style={{ fontSize: '0.73rem', color: 'var(--text-dim)', fontWeight: 400 }}>
+            Recorded daily
+          </span>
         </div>
-        <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-dim)' }}>
-          Daily net worth snapshots are captured automatically each day. Sync again tomorrow (or
-          import a backup) to see your Value vs. Invested Capital curve and Max Drawdown.
+        <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-dim)' }}>
+          Daily net worth snapshots are saved automatically. Your equity curve will render once at
+          least two daily data points exist.
         </p>
       </div>
     );
   }
 
-  const width = 760;
-  const height = 210;
-  const padX = 14;
-  const padY = 18;
+  const width = 820;
+  const height = 190;
+  const padX = 8;
+  const padY = 16;
 
   const allVals = series.flatMap((p) => (p.investment > 0 ? [p.value, p.investment] : [p.value]));
-  const minVal = Math.min(...allVals) * 0.97;
-  const maxVal = Math.max(...allVals) * 1.03 || 1;
+  const minVal = Math.min(...allVals) * 0.98;
+  const maxVal = Math.max(...allVals) * 1.02 || 1;
   const span = Math.max(1, maxVal - minVal);
 
   const xAt = (i: number) => padX + (i / (series.length - 1)) * (width - padX * 2);
   const yAt = (v: number) => height - padY - ((v - minVal) / span) * (height - padY * 2);
 
-  const valueLine = series.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.value).toFixed(1)}`).join(' ');
-  const valueArea = `${valueLine} L${xAt(series.length - 1).toFixed(1)},${height - padY} L${xAt(0).toFixed(1)},${height - padY} Z`;
+  const valueLine = series
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.value).toFixed(1)}`)
+    .join(' ');
 
   const hasInv = series.some((p) => p.investment > 0);
   const invLine = hasInv
     ? series
-        .map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.investment || p.value).toFixed(1)}`)
+        .map(
+          (p, i) =>
+            `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(p.investment || p.value).toFixed(1)}`
+        )
         .join(' ')
     : '';
 
-  // Optional normalized NEPSE index overlay scaled to starting portfolio value
   let nepseLine = '';
   if (showNepse && stats?.hasNepse) {
     const baseIdx = series.find((p) => p.nepseIndex)?.nepseIndex || 1;
@@ -128,110 +132,118 @@ export function EquityCurveChart({
   }
 
   const isUp = (stats?.changeAmt ?? 0) >= 0;
-  const strokeColor = isUp ? '#10b981' : '#ef4444';
+  const strokeColor = isUp ? 'var(--green)' : 'var(--red)';
   const activePoint = hoverIdx !== null ? series[hoverIdx] : series[series.length - 1];
 
   return (
     <div className="ms-card" style={{ marginBottom: 20 }}>
-      <div className="ms-card-title" style={{ flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span>Equity Curve ({range})</span>
+      <div className="ms-card-title" style={{ flexWrap: 'wrap', marginBottom: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+          <span>Performance</span>
           {stats && (
-            <span className={`ms-badge ${isUp ? 'green' : 'red'} ms-num`}>
-              {formatCurrency(stats.changeAmt, numberFormat, { signed: true, compact: true, hidden })}{' '}
+            <span
+              className={`ms-mono ${isUp ? 'ms-pos' : 'ms-neg'}`}
+              style={{ fontSize: '0.8rem', fontWeight: 500 }}
+            >
+              {formatCurrency(stats.changeAmt, numberFormat, {
+                signed: true,
+                compact: true,
+                hidden,
+              })}{' '}
               ({formatPercent(stats.changePct, { hidden })})
             </span>
           )}
           {stats && (
-            <span className="ms-pill ms-num">
-              Max DD: {hidden ? '••%' : `-${stats.maxDrawdown.toFixed(1)}%`}
+            <span style={{ fontSize: '0.73rem', color: 'var(--text-dim)', fontWeight: 400 }} className="ms-mono">
+              Max DD {hidden ? '••%' : `-${stats.maxDrawdown.toFixed(1)}%`}
             </span>
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {stats?.hasNepse && (
             <button
               type="button"
               className={`ms-btn sm ${showNepse ? 'accent' : ''}`}
               onClick={() => setShowNepse(!showNepse)}
             >
-              NEPSE Overlay
+              NEPSE
             </button>
           )}
-          {(['7D', '1M', '3M', '6M', '1Y', 'ALL'] as RangeKey[]).map((k) => (
-            <button
-              key={k}
-              type="button"
-              className={`ms-btn sm ${range === k ? 'accent' : ''}`}
-              onClick={() => setRange(k)}
-            >
-              {k}
-            </button>
-          ))}
+          <div className="ms-seg">
+            {(['7D', '1M', '3M', '6M', '1Y', 'ALL'] as RangeKey[]).map((k) => (
+              <button
+                key={k}
+                type="button"
+                className={range === k ? 'active' : ''}
+                onClick={() => setRange(k)}
+              >
+                {k}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       <div
         style={{
           display: 'flex',
-          gap: 18,
+          gap: 16,
           flexWrap: 'wrap',
-          fontSize: '0.76rem',
+          fontSize: '0.74rem',
           color: 'var(--text-dim)',
           marginBottom: 8,
         }}
-        className="ms-num"
+        className="ms-mono"
       >
+        <span>{activePoint.date}</span>
         <span>
-          Date: <strong style={{ color: 'var(--text)' }}>{activePoint.date}</strong>
-        </span>
-        <span>
-          Value:{' '}
-          <strong style={{ color: strokeColor }}>
-            {formatCurrency(activePoint.value, numberFormat, { hidden })}
-          </strong>
+          Value <strong style={{ color: 'var(--text)' }}>{formatCurrency(activePoint.value, numberFormat, { hidden })}</strong>
         </span>
         {activePoint.investment > 0 && (
           <span>
-            Invested:{' '}
-            <strong style={{ color: 'var(--text-muted)' }}>
-              {formatCurrency(activePoint.investment, numberFormat, { hidden })}
-            </strong>
-          </span>
-        )}
-        {activePoint.nepseIndex && (
-          <span>
-            NEPSE: <strong style={{ color: 'var(--amber)' }}>{activePoint.nepseIndex.toFixed(2)}</strong>
+            Cost {formatCurrency(activePoint.investment, numberFormat, { hidden })}
           </span>
         )}
       </div>
 
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        style={{ width: '100%', height: 210, display: 'block', overflow: 'visible' }}
+        style={{ width: '100%', height: 190, display: 'block', overflow: 'visible' }}
         onMouseLeave={() => setHoverIdx(null)}
       >
-        <defs>
-          <linearGradient id="msEqGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={strokeColor} stopOpacity="0.28" />
-            <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
-          </linearGradient>
-        </defs>
-        <path d={valueArea} fill="url(#msEqGrad)" />
+        {/* Subtle horizontal reference lines */}
+        {[0.25, 0.5, 0.75].map((frac) => (
+          <line
+            key={frac}
+            x1={padX}
+            x2={width - padX}
+            y1={padY + frac * (height - padY * 2)}
+            y2={padY + frac * (height - padY * 2)}
+            stroke="var(--border)"
+            strokeWidth="1"
+          />
+        ))}
         {invLine && (
           <path
             d={invLine}
             fill="none"
-            stroke="#64748b"
-            strokeWidth="1.5"
-            strokeDasharray="4 4"
+            stroke="var(--text-dim)"
+            strokeWidth="1.2"
+            strokeDasharray="3 3"
+            opacity="0.65"
           />
         )}
         {nepseLine && (
-          <path d={nepseLine} fill="none" stroke="#f59e0b" strokeWidth="1.6" strokeDasharray="2 3" />
+          <path
+            d={nepseLine}
+            fill="none"
+            stroke="var(--amber)"
+            strokeWidth="1.3"
+            strokeDasharray="2 3"
+          />
         )}
-        <path d={valueLine} fill="none" stroke={strokeColor} strokeWidth="2.4" />
+        <path d={valueLine} fill="none" stroke={strokeColor} strokeWidth="1.8" />
 
         {hoverIdx !== null && (
           <>
@@ -241,12 +253,12 @@ export function EquityCurveChart({
               y1={padY}
               y2={height - padY}
               stroke="var(--border-strong)"
-              strokeDasharray="3 3"
+              strokeWidth="1"
             />
             <circle
               cx={xAt(hoverIdx)}
               cy={yAt(series[hoverIdx].value)}
-              r="5"
+              r="4"
               fill={strokeColor}
               stroke="var(--surface)"
               strokeWidth="2"
@@ -257,7 +269,7 @@ export function EquityCurveChart({
         {series.map((p, i) => (
           <rect
             key={p.date}
-            x={xAt(i) - (width / series.length) / 2}
+            x={xAt(i) - width / series.length / 2}
             y={0}
             width={Math.max(8, width / series.length)}
             height={height}

@@ -17,7 +17,6 @@ import {
   openExtensionPage,
   requestHostPermissions,
   sendRuntimeMessage,
-  storageSet,
 } from '../../shared/browser';
 import { buildBrokerTmsUrl, OPTIONAL_DATA_ORIGINS } from '../../shared/constants';
 import {
@@ -34,11 +33,8 @@ import {
   computePortfolioMetrics,
   consolidateFamilyAccounts,
 } from '../../finance/analytics';
-import {
-  computeHealthGrade,
-  computePortfolioBreadth,
-  generateSmartInsights,
-} from '../../finance/insights';
+import { computeHealthGrade, computePortfolioBreadth } from '../../finance/insights';
+import { computeDaysToDate } from '../../finance/corporateMath';
 import {
   loadAllAccounts,
   loadGlobalState,
@@ -48,7 +44,6 @@ import {
   upsertProfile,
 } from '../../storage/repository';
 import { runSmartSync } from '../../sync/syncEngine';
-import { DonutChart } from './DonutChart';
 import { EquityCurveChart } from './EquityCurveChart';
 import { PortfolioHeatmap } from './PortfolioHeatmap';
 import { CommandPalette } from './CommandPalette';
@@ -66,35 +61,15 @@ import { BackupSettingsModal } from './BackupSettingsModal';
 import { Modal } from './Modal';
 import { ToastStack, type ToastItem } from './Toast';
 import {
-  IconActivity,
-  IconBell,
-  IconCalculator,
   IconClose,
-  IconCommand,
-  IconDownload,
-  IconExternal,
   IconEye,
   IconEyeOff,
-  IconGrid,
-  IconMoon,
   IconSearch,
   IconSettings,
-  IconShield,
-  IconSparkles,
-  IconSun,
   IconSync,
-  IconUsers,
 } from './Icons';
 
-type TabKey =
-  | 'overview'
-  | 'holdings'
-  | 'heatmap'
-  | 'analytics'
-  | 'corporate'
-  | 'calculators'
-  | 'alerts'
-  | 'vedic';
+type TabKey = 'overview' | 'holdings' | 'heatmap' | 'analytics' | 'corporate' | 'tools' | 'vedic';
 
 type SortKey =
   | 'symbol'
@@ -124,6 +99,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   const [hasOptPerms, setHasOptPerms] = useState<boolean>(true);
 
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const [toolsSubTab, setToolsSubTab] = useState<'calculators' | 'alerts'>('calculators');
   const [hiddenNumbers, setHiddenNumbers] = useState(false);
   const [hiddenNames, setHiddenNames] = useState(false);
 
@@ -139,6 +115,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   const [calcSymbol, setCalcSymbol] = useState<string | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [goalDraft, setGoalDraft] = useState('');
   const [refreshingLtp, setRefreshingLtp] = useState(false);
@@ -153,7 +130,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
     setToasts((prev) => [...prev, { id, message, kind }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
+    }, 3400);
   }, []);
 
   const reloadAll = useCallback(async () => {
@@ -185,13 +162,16 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
     [accounts, selectedKey]
   );
 
-  // Keyboard shortcuts: Ctrl/Cmd+K Command Palette, / Search, H Privacy, D Theme
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((v) => !v);
         return;
+      }
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
       }
 
       const target = e.target as HTMLElement | null;
@@ -250,17 +230,6 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
     [metrics?.holdings]
   );
 
-  const smartInsights = useMemo(() => {
-    if (!metrics || !settings) return [];
-    return generateSmartInsights({
-      metrics,
-      corporateActions: globalState?.corporateActions ?? [],
-      numberFormat: settings.numberFormat,
-      hiddenNumbers,
-      hiddenNames,
-    });
-  }, [metrics, settings, globalState?.corporateActions, hiddenNumbers, hiddenNames]);
-
   const activeHistory = useMemo(() => {
     if (!isFamilyView) return activeAccount?.netWorthHistory ?? [];
     const byDate = new Map<string, { value: number; investment: number; nepseIndex?: number }>();
@@ -303,11 +272,20 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   const activeOpenIssues = activeAccount?.openIssues ?? [];
   const corporateActions = globalState?.corporateActions ?? [];
 
-  const matchedCorporateCount = useMemo(() => {
-    if (!metrics) return 0;
+  const matchedCorporate = useMemo(() => {
+    if (!metrics) return [];
     const held = new Set(metrics.holdings.map((h) => h.symbol));
-    return corporateActions.filter((a) => held.has(a.symbol.toUpperCase())).length;
+    return corporateActions.filter((a) => held.has(a.symbol.toUpperCase()));
   }, [metrics, corporateActions]);
+
+  // Single quiet factual notice (only when there's an actual action needed)
+  const urgentBookClosure = useMemo(() => {
+    const items = matchedCorporate
+      .map((a) => ({ action: a, days: computeDaysToDate(a.bookClosure) }))
+      .filter((x) => x.days !== null && x.days >= 0 && x.days <= 7)
+      .sort((a, b) => (a.days ?? 99) - (b.days ?? 99));
+    return items[0] ?? null;
+  }, [matchedCorporate]);
 
   const filteredHoldings = useMemo(() => {
     if (!metrics) return [];
@@ -366,17 +344,12 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
         signal: ctrl.signal,
       });
       await reloadAll();
-      toast(
-        `Synced ${res.holdingsCount} scrips via ${res.method.toUpperCase()}${
-          res.missingWaccCount > 0 ? ` (${res.missingWaccCount} missing WACC)` : ''
-        }`,
-        'success'
-      );
+      toast(`Synced ${res.holdingsCount} holdings`, 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Sync failed.', 'error');
     } finally {
       syncAbortRef.current = null;
-      setTimeout(() => setSyncProgress(null), 1000);
+      setTimeout(() => setSyncProgress(null), 700);
     }
   };
 
@@ -388,8 +361,8 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
         force: true,
       });
       await reloadAll();
-      if (res?.updated) toast(`Live LTP refreshed from ${res.source || 'market feed'}`, 'success');
-      else toast('Market mirrors unreachable right now — using latest cached prices.', 'info');
+      if (res?.updated) toast(`LTP updated (${res.source || 'live'})`, 'success');
+      else toast('Market feed unreachable — using cached prices.', 'info');
     } finally {
       setRefreshingLtp(false);
     }
@@ -401,17 +374,15 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
       force: true,
     });
     await reloadAll();
-    toast(`Corporate actions refreshed (${res?.count ?? 0} total items).`, 'info');
+    toast(`Refreshed corporate actions (${res?.count ?? 0}).`, 'info');
   };
 
   const handleEnableFeeds = async () => {
     const granted = await requestHostPermissions(OPTIONAL_DATA_ORIGINS);
     if (granted) {
       setHasOptPerms(true);
-      toast('Live market & ShareSansar feeds enabled!', 'success');
+      toast('Live market feeds enabled.', 'success');
       await Promise.all([handleRefreshMarket(), handleRefreshCorporate()]);
-    } else if (mode === 'injected') {
-      toast('Opening Settings tab so your browser can display the permission prompt.', 'info');
     }
   };
 
@@ -460,7 +431,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 500);
-    toast('CSV exported (formula-sanitized).', 'success');
+    toast('CSV exported.', 'success');
   };
 
   const handleExportPdf = () => {
@@ -484,33 +455,32 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
       )
       .join('');
 
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Mero Share Portfolio Report</title>
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Portfolio Report</title>
     <style>
-      body { font-family: system-ui, -apple-system, sans-serif; padding: 32px; color: #0b1220; background: #fff; }
-      h1 { margin: 0 0 6px; font-size: 1.6rem; letter-spacing: -0.02em; }
-      .sub { color: #64748b; font-size: 0.85rem; margin-bottom: 24px; }
-      .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
-      .card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; }
-      .lbl { font-size: 0.7rem; text-transform: uppercase; color: #64748b; font-weight: 700; }
-      .val { font-size: 1.25rem; font-weight: 800; margin-top: 4px; }
-      .pos { color: #059669; } .neg { color: #e11d48; }
+      body { font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; padding: 36px; color: #09090b; background: #fff; }
+      h1 { margin: 0 0 4px; font-size: 1.5rem; font-weight: 600; letter-spacing: -0.03em; }
+      .sub { color: #71717a; font-size: 0.82rem; margin-bottom: 24px; }
+      .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding: 16px 0; border-top: 1px solid #e4e4e7; border-bottom: 1px solid #e4e4e7; margin-bottom: 24px; }
+      .lbl { font-size: 0.72rem; color: #71717a; }
+      .val { font-size: 1.15rem; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+      .pos { color: #16a34a; } .neg { color: #dc2626; }
       table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
-      th, td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; }
-      th { background: #f8fafc; font-size: 0.7rem; text-transform: uppercase; color: #64748b; }
+      th, td { padding: 8px 8px; border-bottom: 1px solid #e4e4e7; text-align: left; }
+      th { font-size: 0.7rem; color: #71717a; font-weight: 500; }
       .num { text-align: right; font-variant-numeric: tabular-nums; }
-      .btn { padding: 10px 20px; background: #059669; color: #fff; border: 0; border-radius: 8px; font-weight: 700; cursor: pointer; margin-bottom: 20px; }
+      .btn { padding: 8px 16px; background: #09090b; color: #fff; border: 0; border-radius: 6px; font-weight: 500; cursor: pointer; margin-bottom: 20px; }
       @media print { .no-print { display: none; } }
     </style></head><body>
-      <div class="no-print"><button class="btn" id="printBtn">Print / Save as PDF</button></div>
-      <h1>Portfolio Analytics Report${isFamilyView ? ' (Family Consolidated)' : ''}</h1>
-      <div class="sub">${metrics.holdings.length} Scrips • Generated ${escapeHtml(dateStr)} • Mero Share Analytics v${escapeHtml(getAppVersion())}</div>
+      <div class="no-print"><button class="btn" id="printBtn">Print / Save PDF</button></div>
+      <h1>Portfolio Report${isFamilyView ? ' — Family Consolidated' : ''}</h1>
+      <div class="sub">${metrics.holdings.length} holdings · ${escapeHtml(dateStr)} · v${escapeHtml(getAppVersion())}</div>
       <div class="grid">
-        <div class="card"><div class="lbl">Portfolio Value</div><div class="val">${escapeHtml(formatCurrency(metrics.totalValue, nf, { hidden: hiddenNumbers }))}</div></div>
-        <div class="card"><div class="lbl">Total Investment</div><div class="val">${escapeHtml(formatCurrency(metrics.totalInvestment, nf, { hidden: hiddenNumbers }))}</div></div>
-        <div class="card"><div class="lbl">Unrealized P/L</div><div class="val ${metrics.totalPL >= 0 ? 'pos' : 'neg'}">${escapeHtml(formatCurrency(metrics.totalPL, nf, { signed: true, hidden: hiddenNumbers }))} (${escapeHtml(formatPercent(metrics.totalPLPct, { hidden: hiddenNumbers }))})</div></div>
-        <div class="card"><div class="lbl">Net Walk-Away Cash</div><div class="val">${escapeHtml(formatCurrency(metrics.totalNetWalkAwayValue, nf, { hidden: hiddenNumbers }))}</div></div>
+        <div><div class="lbl">Portfolio Value</div><div class="val">${escapeHtml(formatCurrency(metrics.totalValue, nf, { hidden: hiddenNumbers }))}</div></div>
+        <div><div class="lbl">Invested</div><div class="val">${escapeHtml(formatCurrency(metrics.totalInvestment, nf, { hidden: hiddenNumbers }))}</div></div>
+        <div><div class="lbl">Unrealized P/L</div><div class="val ${metrics.totalPL >= 0 ? 'pos' : 'neg'}">${escapeHtml(formatCurrency(metrics.totalPL, nf, { signed: true, hidden: hiddenNumbers }))} (${escapeHtml(formatPercent(metrics.totalPLPct, { hidden: hiddenNumbers }))})</div></div>
+        <div><div class="lbl">Net Walk-Away</div><div class="val">${escapeHtml(formatCurrency(metrics.totalNetWalkAwayValue, nf, { hidden: hiddenNumbers }))}</div></div>
       </div>
-      <table><thead><tr><th>Symbol</th><th>Sector</th><th class="num">Units</th><th class="num">LTP</th><th class="num">WACC</th><th class="num">Investment</th><th class="num">Value</th><th class="num">Return</th></tr></thead>
+      <table><thead><tr><th>Scrip</th><th>Sector</th><th class="num">Units</th><th class="num">LTP</th><th class="num">WACC</th><th class="num">Cost</th><th class="num">Value</th><th class="num">Return</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>
       <script>document.getElementById('printBtn').addEventListener('click',()=>window.print());</script>
     </body></html>`;
@@ -525,7 +495,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
     return (
       <div className="ms-root" data-theme="dark">
         <div className="ms-shell" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <p style={{ color: 'var(--text-dim)', fontSize: '0.86rem' }}>Initializing Terminal...</p>
+          <span style={{ color: 'var(--text-dim)', fontSize: '0.82rem' }}>Loading...</span>
         </div>
       </div>
     );
@@ -536,8 +506,6 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
     drawerSymbol ? metrics.holdings.find((h) => h.symbol === drawerSymbol) ?? null : null;
 
   const goalPct = activeGoal > 0 ? Math.min(100, (metrics.totalValue / activeGoal) * 100) : 0;
-  const currentVersion = getAppVersion();
-  const showWhatsNew = globalState.changelogSeenVersion !== currentVersion;
   const tmsUrl = buildBrokerTmsUrl(settings.brokerNumber);
   const healthGrade = computeHealthGrade(metrics.healthScore);
 
@@ -548,129 +516,37 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   };
 
   return (
-    <div className="ms-root" data-theme={settings.theme}>
+    <div
+      className="ms-root"
+      data-theme={settings.theme}
+      onClick={() => {
+        if (menuOpen) setMenuOpen(false);
+      }}
+    >
       <div className="ms-shell">
-        {/* Sticky Top Market Ticker Strip */}
-        <div className="ms-ticker-strip">
-          <div className="ms-ticker-inner">
-            <div className="ms-ticker-group">
-              <span className={`ms-pill ${marketStatus.isOpen ? 'open' : 'closed'}`}>
-                <span className="ms-dot" />
-                {marketStatus.label}
-              </span>
-              <span className="ms-mono" style={{ color: 'var(--text-muted)' }}>
-                {marketStatus.kathmanduTimeStr} • {marketStatus.countdownLabel}
-              </span>
-
-              {globalState.marketCache?.nepseIndex && (
-                <>
-                  <span className="ms-ticker-sep" />
-                  <span className="ms-mono">
-                    NEPSE <strong>{globalState.marketCache.nepseIndex.value.toFixed(2)}</strong>{' '}
-                    <span
-                      className={
-                        globalState.marketCache.nepseIndex.change >= 0 ? 'ms-pos' : 'ms-neg'
-                      }
-                    >
-                      ({globalState.marketCache.nepseIndex.change >= 0 ? '+' : ''}
-                      {globalState.marketCache.nepseIndex.changePct.toFixed(2)}%)
-                    </span>
-                  </span>
-                </>
-              )}
-
-              {breadth.total > 0 && (
-                <>
-                  <span className="ms-ticker-sep" />
-                  <div className="ms-breadth-bar ms-num" title="Intraday portfolio breadth">
-                    <span className="ms-pos">{breadth.advancers}↑</span>
-                    <div className="ms-breadth-track">
-                      <div
-                        style={{
-                          width: `${(breadth.advancers / breadth.total) * 100}%`,
-                          background: 'var(--green)',
-                        }}
-                      />
-                      <div
-                        style={{
-                          width: `${(breadth.unchanged / breadth.total) * 100}%`,
-                          background: 'var(--text-dim)',
-                          opacity: 0.4,
-                        }}
-                      />
-                      <div
-                        style={{
-                          width: `${(breadth.decliners / breadth.total) * 100}%`,
-                          background: 'var(--red)',
-                        }}
-                      />
-                    </div>
-                    <span className="ms-neg">{breadth.decliners}↓</span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="ms-ticker-group">
-              <span style={{ color: 'var(--text-dim)' }}>
-                LTP {formatRelativeTime(globalState.marketCache?.fetchedAt)}
-                {globalState.marketCache?.source ? ` (${globalState.marketCache.source})` : ''}
-              </span>
-              <button
-                type="button"
-                className="ms-btn sm"
-                disabled={refreshingLtp}
-                onClick={handleRefreshMarket}
-                title="Refresh Live Market LTP"
+        {/* Single Minimal 52px Top Navigation Bar */}
+        <header className="ms-topbar">
+          <div className="ms-topbar-inner">
+            <div className="ms-brand">
+              <span className="ms-brand-name">MeroShare</span>
+              <span
+                title={`${marketStatus.label} · ${marketStatus.kathmanduTimeStr} · ${marketStatus.countdownLabel}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: '0.73rem',
+                  color: 'var(--text-dim)',
+                }}
               >
-                <IconSync size={13} className={refreshingLtp ? 'ms-spin' : ''} />
-                LTP
-              </button>
-              <button
-                type="button"
-                className="ms-btn sm"
-                onClick={() => setCmdOpen(true)}
-                title="Open Command Palette (Ctrl+K / Cmd+K)"
-              >
-                <IconCommand size={13} />
-                <span>Jump</span>
-                <span className="ms-kbd">⌘K</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="ms-container">
-          {/* Main Header & Controls */}
-          <header className="ms-header">
-            <div className="ms-title-block">
-              <h1>
-                <span>Mero Share Analytics</span>
-                <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-dim)' }} className="ms-mono">
-                  v{currentVersion}
-                </span>
-              </h1>
-              <div className="ms-meta-row">
-                <span>{metrics.holdings.length} Holdings</span>
-                <span>•</span>
-                <span>Synced {formatRelativeTime(activeAccount?.lastUpdated)}</span>
-                {isFamilyView && (
-                  <>
-                    <span>•</span>
-                    <span style={{ color: 'var(--accent-strong)', fontWeight: 700 }}>
-                      Consolidated across {accounts.length} BOIDs
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="ms-toolbar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <IconUsers size={15} />
+                <span className={`ms-status-dot ${marketStatus.isOpen ? 'live' : ''}`} />
+                <span className="ms-mono">{marketStatus.isOpen ? marketStatus.countdownLabel : 'Closed'}</span>
+              </span>
+              {accounts.length > 1 && (
                 <select
                   className="ms-select"
-                  aria-label="Select Mero Share account"
+                  style={{ height: 27, fontSize: '0.74rem', marginLeft: 4 }}
+                  aria-label="Account"
                   value={selectedKey}
                   onChange={async (e) => {
                     const val = (e.target as HTMLSelectElement).value;
@@ -681,23 +557,88 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                     }
                   }}
                 >
-                  {accounts.length > 1 && (
-                    <option value={FAMILY_VIEW_KEY}>
-                      All Family Accounts ({accounts.length})
-                    </option>
-                  )}
+                  <option value={FAMILY_VIEW_KEY}>All Family ({accounts.length})</option>
                   {accounts.map((a) => (
                     <option key={a.profile.userKey} value={a.profile.userKey}>
-                      {a.profile.label} ({a.portfolio.length})
+                      {a.profile.label}
                     </option>
                   ))}
                 </select>
-              </div>
+              )}
+            </div>
+
+            <nav className="ms-nav" aria-label="Main navigation">
+              <button
+                type="button"
+                className={`ms-nav-item ${activeTab === 'overview' ? 'active' : ''}`}
+                onClick={() => setActiveTab('overview')}
+              >
+                Overview
+              </button>
+              <button
+                type="button"
+                className={`ms-nav-item ${activeTab === 'holdings' ? 'active' : ''}`}
+                onClick={() => setActiveTab('holdings')}
+              >
+                Holdings <span className="ms-nav-count">{metrics.holdings.length}</span>
+              </button>
+              <button
+                type="button"
+                className={`ms-nav-item ${activeTab === 'heatmap' ? 'active' : ''}`}
+                onClick={() => setActiveTab('heatmap')}
+              >
+                Heatmap
+              </button>
+              <button
+                type="button"
+                className={`ms-nav-item ${activeTab === 'analytics' ? 'active' : ''}`}
+                onClick={() => setActiveTab('analytics')}
+              >
+                Analytics
+              </button>
+              <button
+                type="button"
+                className={`ms-nav-item ${activeTab === 'corporate' ? 'active' : ''}`}
+                onClick={() => setActiveTab('corporate')}
+              >
+                Corporate
+                {matchedCorporate.length > 0 && (
+                  <span className="ms-nav-count">{matchedCorporate.length}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                className={`ms-nav-item ${activeTab === 'tools' ? 'active' : ''}`}
+                onClick={() => setActiveTab('tools')}
+              >
+                Tools
+              </button>
+              {settings.enableVedicTab && (
+                <button
+                  type="button"
+                  className={`ms-nav-item ${activeTab === 'vedic' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('vedic')}
+                >
+                  Vedic
+                </button>
+              )}
+            </nav>
+
+            <div className="ms-top-actions">
+              <button
+                type="button"
+                className="ms-btn ghost"
+                onClick={() => setCmdOpen(true)}
+                title="Search or jump (Ctrl+K / Cmd+K)"
+              >
+                <IconSearch size={14} />
+                <span className="ms-kbd">⌘K</span>
+              </button>
 
               <button
                 type="button"
-                className="ms-btn icon-only"
-                title="Hide/Show Numbers (Shortcut: H)"
+                className="ms-btn ghost icon-only"
+                title="Toggle Privacy (H)"
                 onClick={() => setHiddenNumbers((v) => !v)}
               >
                 {hiddenNumbers ? <IconEyeOff size={15} /> : <IconEye size={15} />}
@@ -705,91 +646,139 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
 
               <button
                 type="button"
-                className="ms-btn"
-                title="Mask/Unmask Scrip & Sector Names"
-                onClick={() => setHiddenNames((v) => !v)}
+                className="ms-btn primary"
+                disabled={Boolean(syncProgress)}
+                onClick={handleSync}
               >
-                {hiddenNames ? 'Show Names' : 'Hide Names'}
+                <IconSync size={13} className={syncProgress ? 'ms-spin' : ''} />
+                {syncProgress ? 'Syncing' : mode === 'injected' ? 'Sync' : 'MeroShare'}
               </button>
 
-              <button type="button" className="ms-btn" onClick={handleExportPdf} title="Export PDF">
-                <IconDownload size={14} /> PDF
-              </button>
-              <button type="button" className="ms-btn" onClick={handleExportCsv} title="Export CSV">
-                CSV
-              </button>
-
-              <button
-                type="button"
-                className="ms-btn icon-only"
-                title="Toggle Dark/Light Theme (Shortcut: D)"
-                onClick={async () => {
-                  await saveSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' });
-                  await reloadAll();
-                }}
-              >
-                {settings.theme === 'dark' ? <IconSun size={15} /> : <IconMoon size={15} />}
-              </button>
-
-              <button
-                type="button"
-                className="ms-btn icon-only"
-                title="Settings & Encrypted Backup"
-                onClick={() => setSettingsOpen(true)}
-              >
-                <IconSettings size={15} />
-              </button>
-
-              {mode === 'injected' ? (
-                <>
-                  <button
-                    type="button"
-                    className="ms-btn primary"
-                    disabled={Boolean(syncProgress)}
-                    onClick={handleSync}
-                  >
-                    <IconSync size={14} className={syncProgress ? 'ms-spin' : ''} />
-                    {syncProgress ? 'Syncing...' : 'Sync'}
-                  </button>
-                  <button
-                    type="button"
-                    className="ms-btn"
-                    title="Open Standalone Extension Dashboard"
-                    onClick={() => openExtensionPage('dashboard.html')}
-                  >
-                    <IconExternal size={14} /> Pop Out
-                  </button>
-                  {onExitInjected && (
+              {/* Clean overflow menu for secondary actions */}
+              <div className="ms-menu-wrap" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="ms-btn icon-only"
+                  aria-label="More options"
+                  onClick={() => setMenuOpen((v) => !v)}
+                >
+                  <IconSettings size={15} />
+                </button>
+                {menuOpen && (
+                  <div className="ms-menu-pop">
                     <button
                       type="button"
-                      className="ms-btn icon-only"
-                      title="Exit to Mero Share"
-                      onClick={onExitInjected}
+                      className="ms-menu-item"
+                      disabled={refreshingLtp}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        handleRefreshMarket();
+                      }}
                     >
-                      <IconClose size={15} />
+                      <span>Refresh Live LTP</span>
+                      <span className="ms-mono" style={{ fontSize: '0.68rem', color: 'var(--text-dim)' }}>
+                        {formatRelativeTime(globalState.marketCache?.fetchedAt)}
+                      </span>
                     </button>
-                  )}
-                </>
-              ) : (
-                <button type="button" className="ms-btn primary" onClick={handleSync}>
-                  Open Mero Share <IconExternal size={14} />
+                    <button
+                      type="button"
+                      className="ms-menu-item"
+                      onClick={async () => {
+                        setMenuOpen(false);
+                        await saveSettings({
+                          theme: settings.theme === 'dark' ? 'light' : 'dark',
+                        });
+                        await reloadAll();
+                      }}
+                    >
+                      <span>{settings.theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'}</span>
+                      <span className="ms-kbd">D</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ms-menu-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setHiddenNames((v) => !v);
+                      }}
+                    >
+                      <span>{hiddenNames ? 'Show Scrip Names' : 'Hide Scrip Names'}</span>
+                    </button>
+                    <div className="ms-menu-div" />
+                    <button
+                      type="button"
+                      className="ms-menu-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        handleExportPdf();
+                      }}
+                    >
+                      <span>Export PDF Report</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ms-menu-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        handleExportCsv();
+                      }}
+                    >
+                      <span>Export CSV</span>
+                    </button>
+                    {mode === 'injected' && (
+                      <button
+                        type="button"
+                        className="ms-menu-item"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          openExtensionPage('dashboard.html');
+                        }}
+                      >
+                        <span>Open Standalone Tab</span>
+                      </button>
+                    )}
+                    <div className="ms-menu-div" />
+                    <button
+                      type="button"
+                      className="ms-menu-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                    >
+                      <span>Settings & Backup</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {mode === 'injected' && onExitInjected && (
+                <button
+                  type="button"
+                  className="ms-btn ghost icon-only"
+                  title="Return to Mero Share"
+                  onClick={onExitInjected}
+                >
+                  <IconClose size={15} />
                 </button>
               )}
             </div>
-          </header>
+          </div>
+        </header>
 
-          {/* Sync Progress Banner */}
+        <main className="ms-container">
+          {/* Quiet Sync Progress Bar (Overlay stays locked during DOM fallback so nothing flashes behind!) */}
           {syncProgress && (
-            <div className="ms-banner info">
+            <div className="ms-notice">
               <div style={{ flex: 1 }}>
-                <strong>{syncProgress.message}</strong>
+                <span>{syncProgress.message}</span>
                 <div className="ms-progress-track">
                   <div className="ms-progress-fill" style={{ width: `${syncProgress.percent}%` }} />
                 </div>
               </div>
               <button
                 type="button"
-                className="ms-btn sm danger"
+                className="ms-btn sm"
                 onClick={() => syncAbortRef.current?.abort()}
               >
                 Cancel
@@ -797,53 +786,140 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
             </div>
           )}
 
-          {/* What's New Banner */}
-          {showWhatsNew && (
-            <div className="ms-banner info">
-              <div>
-                <strong>Upgraded to v{currentVersion} Terminal UI!</strong> New: Interactive Portfolio
-                Treemap Heatmap, <code>⌘K</code> Command Palette, NEPSE Stress-Test Simulator, Live
-                Session Countdown & Portfolio Breadth Ribbon, Smart Insights, and fixed Brave/Chrome
-                live feed permissions.
+          {/* Only render permission notice if browser genuinely revoked host access */}
+          {!hasOptPerms && (
+            <div className="ms-notice">
+              <span>Live market LTP & ShareSansar host access is disabled.</span>
+              <button type="button" className="ms-btn sm primary" onClick={handleEnableFeeds}>
+                Enable Feeds
+              </button>
+            </div>
+          )}
+
+          {/* Open Editorial Ledger Header (Zero Card-in-Card Nesting) */}
+          <section className="ms-ledger-head" aria-label="Portfolio summary">
+            <div>
+              <p className="ms-ledger-label">
+                <span>
+                  {isFamilyView
+                    ? `Family Portfolio (${accounts.length} accounts)`
+                    : activeAccount?.profile.label || 'Portfolio'}
+                </span>
+                <span>·</span>
+                <span>Synced {formatRelativeTime(activeAccount?.lastUpdated)}</span>
+                {globalState.marketCache?.nepseIndex && (
+                  <>
+                    <span>·</span>
+                    <span className="ms-mono">
+                      NEPSE {globalState.marketCache.nepseIndex.value.toFixed(2)} (
+                      {globalState.marketCache.nepseIndex.change >= 0 ? '+' : ''}
+                      {globalState.marketCache.nepseIndex.changePct.toFixed(2)}%)
+                    </span>
+                  </>
+                )}
+              </p>
+
+              <h1 className="ms-ledger-figure ms-num">
+                {formatCurrency(metrics.totalValue, nf, { hidden: hiddenNumbers })}
+              </h1>
+
+              <div className="ms-ledger-sub ms-num">
+                <span className={metrics.totalDayPL >= 0 ? 'ms-pos' : 'ms-neg'}>
+                  <strong>
+                    {formatCurrency(metrics.totalDayPL, nf, {
+                      signed: true,
+                      hidden: hiddenNumbers,
+                    })}
+                  </strong>{' '}
+                  ({formatPercent(metrics.totalDayPLPct, { hidden: hiddenNumbers })}) today
+                </span>
+                <span style={{ color: 'var(--border-strong)' }}>|</span>
+                <span className={metrics.totalPL >= 0 ? 'ms-pos' : 'ms-neg'}>
+                  {formatCurrency(metrics.totalPL, nf, { signed: true, hidden: hiddenNumbers })} (
+                  {formatPercent(metrics.totalPLPct, { hidden: hiddenNumbers })}) all time
+                </span>
+                {breadth.total > 0 && (
+                  <>
+                    <span style={{ color: 'var(--border-strong)' }}>|</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.76rem', color: 'var(--text-dim)' }}>
+                      <span className="ms-pos">{breadth.advancers}↑</span>
+                      <span className="ms-breadth-track">
+                        <span style={{ width: `${(breadth.advancers / breadth.total) * 100}%`, background: 'var(--green)' }} />
+                        <span style={{ width: `${(breadth.unchanged / breadth.total) * 100}%`, background: 'var(--text-dim)', opacity: 0.3 }} />
+                        <span style={{ width: `${(breadth.decliners / breadth.total) * 100}%`, background: 'var(--red)' }} />
+                      </span>
+                      <span className="ms-neg">{breadth.decliners}↓</span>
+                    </span>
+                  </>
+                )}
               </div>
-              <button
-                type="button"
-                className="ms-btn sm"
-                onClick={async () => {
-                  await storageSet({ changelogSeenVersion: currentVersion });
-                  await reloadAll();
+            </div>
+
+            <div className="ms-ledger-metrics ms-num">
+              <div className="ms-ledger-stat">
+                <div className="ms-ledger-stat-lbl">Invested</div>
+                <div className="ms-ledger-stat-val">
+                  {formatCurrency(metrics.totalInvestment, nf, { compact: true, hidden: hiddenNumbers })}
+                </div>
+                <div className="ms-ledger-stat-note">
+                  {metrics.stocksInProfit}W · {metrics.stocksInLoss}L
+                </div>
+              </div>
+
+              <div className="ms-ledger-stat">
+                <div className="ms-ledger-stat-lbl">Net Walk-Away</div>
+                <div className="ms-ledger-stat-val">
+                  {formatCurrency(metrics.totalNetWalkAwayValue, nf, {
+                    compact: true,
+                    hidden: hiddenNumbers,
+                  })}
+                </div>
+                <div className="ms-ledger-stat-note">After fees & CGT</div>
+              </div>
+
+              <div
+                className="ms-ledger-stat clickable"
+                onClick={() => setActiveTab('analytics')}
+              >
+                <div className="ms-ledger-stat-lbl">Portfolio Health</div>
+                <div className="ms-ledger-stat-val">
+                  {healthGrade} ({metrics.healthScore})
+                </div>
+                <div className="ms-ledger-stat-note">HHI {metrics.hhiIndex}</div>
+              </div>
+
+              <div
+                className="ms-ledger-stat clickable"
+                onClick={() => {
+                  if (!isFamilyView) {
+                    setGoalDraft(String(activeGoal));
+                    setGoalModalOpen(true);
+                  }
                 }}
               >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {/* Only shown if browser actually lacks host permissions (e.g. Firefox user revoked them) */}
-          {!hasOptPerms && (
-            <div className="ms-banner warn">
-              <div>
-                <strong>Live Market LTP & ShareSansar Access Disabled</strong> — allow read-only host
-                access so prices and dividend alerts refresh automatically.
+                <div className="ms-ledger-stat-lbl">Goal</div>
+                <div className="ms-ledger-stat-val">
+                  {hiddenNumbers ? '••%' : `${goalPct.toFixed(1)}%`}
+                </div>
+                <div className="ms-ledger-stat-note">
+                  {formatCurrency(activeGoal, nf, { compact: true, hidden: hiddenNumbers })}
+                </div>
               </div>
-              <button type="button" className="ms-btn sm primary" onClick={handleEnableFeeds}>
-                <IconShield size={14} /> Grant Access
-              </button>
             </div>
-          )}
+          </section>
 
-          {/* Missing WACC Detector */}
-          {metrics.missingWaccStocks.length > 0 && (
-            <div className="ms-banner warn">
-              <div>
-                <strong>{metrics.missingWaccStocks.length} scrip(s) have Rs. 0 WACC</strong> (
+          {/* Single Quiet Factual Notice (only if actionable) */}
+          {metrics.missingWaccStocks.length > 0 ? (
+            <div className="ms-notice">
+              <span>
+                <strong>{metrics.missingWaccStocks.length} scrip(s) missing WACC</strong> (
                 {metrics.missingWaccStocks
-                  .slice(0, 6)
+                  .slice(0, 5)
                   .map((s) => maskText(s.symbol, hiddenNames))
                   .join(', ')}
-                {metrics.missingWaccStocks.length > 6 ? '...' : ''}). Complete{' '}
-                <em>My Purchase Source</em> in Mero Share for accurate P/L.
-              </div>
+                {metrics.missingWaccStocks.length > 5 ? '…' : ''}). Complete My Purchase Source in
+                Mero Share for exact P/L.
+              </span>
               <button
                 type="button"
                 className="ms-btn sm"
@@ -852,212 +928,24 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                   setActiveTab('holdings');
                 }}
               >
-                Filter Zero-WACC
+                Filter
               </button>
             </div>
-          )}
-
-          {/* Executive Hero Portfolio Panel */}
-          <section className="ms-hero" aria-label="Portfolio summary">
-            <div>
-              <p className="ms-hero-eyebrow">
-                {isFamilyView ? 'Consolidated Family Net Worth' : 'Live Portfolio Valuation'}
-              </p>
-              <p className="ms-hero-value ms-num">
-                {formatCurrency(metrics.totalValue, nf, { hidden: hiddenNumbers })}
-              </p>
-              <div className="ms-hero-deltas ms-num">
-                <span className={`ms-delta-chip ${metrics.totalDayPL >= 0 ? 'pos' : 'neg'}`}>
-                  Today {formatCurrency(metrics.totalDayPL, nf, { signed: true, compact: true, hidden: hiddenNumbers })} (
-                  {formatPercent(metrics.totalDayPLPct, { hidden: hiddenNumbers })})
-                </span>
-                <span className={`ms-delta-chip ${metrics.totalPL >= 0 ? 'pos' : 'neg'}`}>
-                  Total {formatCurrency(metrics.totalPL, nf, { signed: true, compact: true, hidden: hiddenNumbers })} (
-                  {formatPercent(metrics.totalPLPct, { hidden: hiddenNumbers })})
-                </span>
-                {metrics.projectedValueWithBonus > metrics.totalValue && (
-                  <span className="ms-delta-chip" style={{ color: 'var(--amber)' }}>
-                    Incl. Bonus:{' '}
-                    {formatCurrency(metrics.projectedValueWithBonus, nf, {
-                      compact: true,
-                      hidden: hiddenNumbers,
-                    })}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="ms-hero-stats ms-num">
-              <div className="ms-hero-stat">
-                <div className="ms-hero-stat-lbl">Net Walk-Away Cash</div>
-                <div className="ms-hero-stat-val">
-                  {formatCurrency(metrics.totalNetWalkAwayValue, nf, {
-                    compact: true,
-                    hidden: hiddenNumbers,
-                  })}
-                </div>
-                <div className="ms-hero-stat-sub">
-                  After{' '}
-                  {formatCurrency(metrics.totalEstimatedFees + metrics.totalEstimatedCgt, nf, {
-                    compact: true,
-                    hidden: hiddenNumbers,
-                  })}{' '}
-                  fees & CGT
-                </div>
-              </div>
-
-              <div className="ms-hero-stat">
-                <div className="ms-hero-stat-lbl">Invested Capital</div>
-                <div className="ms-hero-stat-val">
-                  {formatCurrency(metrics.totalInvestment, nf, {
-                    compact: true,
-                    hidden: hiddenNumbers,
-                  })}
-                </div>
-                <div className="ms-hero-stat-sub">
-                  <span className="ms-pos">{metrics.stocksInProfit} Winners</span> •{' '}
-                  <span className="ms-neg">{metrics.stocksInLoss} Losers</span>
-                </div>
-              </div>
-
-              <div
-                className="ms-hero-stat clickable"
-                onClick={() => setActiveTab('analytics')}
-                title="Inspect HHI, Risk & Stress Test"
-              >
-                <div className="ms-hero-stat-lbl">Health & HHI Grade</div>
-                <div
-                  className="ms-hero-stat-val"
-                  style={{
-                    color:
-                      metrics.healthScore >= 70
-                        ? 'var(--green)'
-                        : metrics.healthScore >= 45
-                        ? 'var(--amber)'
-                        : 'var(--red)',
-                  }}
-                >
-                  {healthGrade} • {metrics.healthScore}/100
-                </div>
-                <div className="ms-hero-stat-sub">
-                  HHI {metrics.hhiIndex} • {metrics.sectors.length} sectors
-                </div>
-              </div>
-
-              <div
-                className="ms-hero-stat clickable"
-                onClick={() => {
-                  if (!isFamilyView) {
-                    setGoalDraft(String(activeGoal));
-                    setGoalModalOpen(true);
-                  }
-                }}
-                title={isFamilyView ? 'Combined family target' : 'Click to edit target'}
-              >
-                <div className="ms-hero-stat-lbl">Goal Progress</div>
-                <div className="ms-hero-stat-val">
-                  {hiddenNumbers ? '••%' : `${goalPct.toFixed(1)}%`}
-                </div>
-                <div className="ms-hero-stat-sub">
-                  of {formatCurrency(activeGoal, nf, { compact: true, hidden: hiddenNumbers })}
-                </div>
-                <div className="ms-progress-track">
-                  <div className="ms-progress-fill" style={{ width: `${goalPct}%` }} />
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Smart Actionable Insights Strip */}
-          {smartInsights.length > 0 && (
-            <div className="ms-insights-grid">
-              {smartInsights.map((ins) => (
-                <button
-                  key={ins.id}
-                  type="button"
-                  className={`ms-insight-card ${ins.severity}`}
-                  onClick={() => {
-                    if (ins.actionSymbol) setDrawerSymbol(ins.actionSymbol);
-                    else if (ins.actionTab) setActiveTab(ins.actionTab);
-                  }}
-                >
-                  <div className="ms-insight-tag">{ins.tag}</div>
-                  <div className="ms-insight-title">{ins.headline}</div>
-                  <div className="ms-insight-detail">{ins.detail}</div>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Tabs Navigation */}
-          <nav className="ms-tabs" aria-label="Dashboard sections">
-            <button
-              type="button"
-              className={`ms-tab ${activeTab === 'overview' ? 'active' : ''}`}
-              onClick={() => setActiveTab('overview')}
-            >
-              <IconActivity size={15} /> Overview
-            </button>
-            <button
-              type="button"
-              className={`ms-tab ${activeTab === 'holdings' ? 'active' : ''}`}
-              onClick={() => setActiveTab('holdings')}
-            >
-              Holdings <span className="ms-tab-badge">{metrics.holdings.length}</span>
-            </button>
-            <button
-              type="button"
-              className={`ms-tab ${activeTab === 'heatmap' ? 'active' : ''}`}
-              onClick={() => setActiveTab('heatmap')}
-            >
-              <IconGrid size={14} /> Heatmap
-            </button>
-            <button
-              type="button"
-              className={`ms-tab ${activeTab === 'analytics' ? 'active' : ''}`}
-              onClick={() => setActiveTab('analytics')}
-            >
-              Stress Test, Tax & Rebalance
-            </button>
-            <button
-              type="button"
-              className={`ms-tab ${activeTab === 'corporate' ? 'active' : ''}`}
-              onClick={() => setActiveTab('corporate')}
-            >
-              Corporate & IPOs
-              {matchedCorporateCount > 0 && (
-                <span className="ms-tab-badge">{matchedCorporateCount}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`ms-tab ${activeTab === 'calculators' ? 'active' : ''}`}
-              onClick={() => setActiveTab('calculators')}
-            >
-              <IconCalculator size={15} /> Calculators
-            </button>
-            <button
-              type="button"
-              className={`ms-tab ${activeTab === 'alerts' ? 'active' : ''}`}
-              onClick={() => setActiveTab('alerts')}
-            >
-              <IconBell size={15} /> Alerts & Watchlist
-              {activeAlerts.filter((a) => !a.triggered).length > 0 && (
-                <span className="ms-tab-badge">
-                  {activeAlerts.filter((a) => !a.triggered).length}
-                </span>
-              )}
-            </button>
-            {settings.enableVedicTab && (
-              <button
-                type="button"
-                className={`ms-tab ${activeTab === 'vedic' ? 'active' : ''}`}
-                onClick={() => setActiveTab('vedic')}
-              >
-                <IconSparkles size={15} /> Vedic Jyotish
+          ) : urgentBookClosure ? (
+            <div className="ms-notice">
+              <span>
+                <strong>{maskText(urgentBookClosure.action.symbol, hiddenNames)}</strong> book
+                closure {urgentBookClosure.days === 0 ? 'today' : `in ${urgentBookClosure.days}d`}
+                {urgentBookClosure.action.type === 'Dividend'
+                  ? ` (${urgentBookClosure.action.bonusPct ?? 0}% bonus, ${urgentBookClosure.action.cashPct ?? 0}% cash)`
+                  : ` (${urgentBookClosure.action.ratio || 'Right share'})`}
+                .
+              </span>
+              <button type="button" className="ms-btn sm" onClick={() => setActiveTab('corporate')}>
+                View
               </button>
-            )}
-          </nav>
+            </div>
+          ) : null}
 
           {/* TAB: OVERVIEW */}
           {activeTab === 'overview' && (
@@ -1070,122 +958,157 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                 hidden={hiddenNumbers}
               />
 
-              <div className="ms-grid two">
-                <div className="ms-card">
+              {/* Clean Stacked Sector Bar + Table (Zero Chunky Donut) */}
+              {metrics.sectors.length > 0 && (
+                <div className="ms-card" style={{ marginBottom: 20 }}>
                   <div className="ms-card-title">
-                    <span>Sector Allocation</span>
-                    <span style={{ fontSize: '0.73rem', color: 'var(--text-dim)' }}>
-                      Click slice to filter
+                    <span>Sector Exposure</span>
+                    <span style={{ fontSize: '0.73rem', color: 'var(--text-dim)', fontWeight: 400 }}>
+                      {metrics.sectors.length} sectors · click row to filter
                     </span>
                   </div>
-                  {metrics.sectors.length > 0 ? (
-                    <DonutChart
-                      sectors={metrics.sectors}
-                      numberFormat={nf}
-                      hiddenNumbers={hiddenNumbers}
-                      hiddenNames={hiddenNames}
-                      onSelectSector={(sec) => {
-                        setSectorFilter(sec);
-                        setActiveTab('holdings');
-                      }}
-                    />
-                  ) : (
-                    <p style={{ margin: 0, color: 'var(--text-dim)', fontSize: '0.82rem' }}>
-                      No portfolio synced yet. Open Mero Share and click <strong>Sync</strong>.
-                    </p>
-                  )}
-                </div>
 
-                <div className="ms-card">
-                  <div className="ms-card-title">
-                    <span>Top 5 Portfolio Heavyweights</span>
-                    <button
-                      type="button"
-                      className="ms-btn sm"
-                      onClick={() => setActiveTab('heatmap')}
-                    >
-                      Full Heatmap
-                    </button>
+                  <div className="ms-sector-strip">
+                    {metrics.sectors.map((s) => (
+                      <div
+                        key={s.sector}
+                        title={`${s.sector}: ${s.weightPct.toFixed(1)}%`}
+                        style={{
+                          width: `${Math.max(1, s.weightPct)}%`,
+                          background: s.color,
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => {
+                          setSectorFilter(s.sector);
+                          setActiveTab('holdings');
+                        }}
+                      />
+                    ))}
                   </div>
-                  {metrics.heavyweights.length === 0 ? (
-                    <p style={{ margin: 0, color: 'var(--text-dim)', fontSize: '0.82rem' }}>
-                      No holdings yet.
-                    </p>
-                  ) : (
-                    metrics.heavyweights.map((h, i) => {
-                      const maxW = metrics.heavyweights[0]?.weightPct || 1;
-                      const fillPct = (h.weightPct / maxW) * 100;
-                      return (
-                        <div
-                          className="ms-bar-row"
-                          key={h.symbol}
-                          style={{ cursor: 'pointer' }}
-                          onClick={() => setDrawerSymbol(h.symbol)}
-                        >
-                          <span style={{ width: 20, color: 'var(--text-dim)', fontWeight: 700 }} className="ms-mono">
-                            #{i + 1}
-                          </span>
-                          <span style={{ width: 72, fontWeight: 700 }} className="ms-mono">
-                            {maskText(h.symbol, hiddenNames)}
-                          </span>
-                          <div className="ms-bar-track">
-                            <div
-                              className="ms-bar-fill"
-                              style={{ width: `${fillPct}%`, background: 'var(--accent)' }}
-                            />
-                          </div>
-                          <span style={{ width: 88, textAlign: 'right', fontWeight: 700 }} className="ms-num">
-                            {formatCurrency(h.liveValue, nf, { compact: true, hidden: hiddenNumbers })}
-                          </span>
-                          <span style={{ width: 46, textAlign: 'right', color: 'var(--text-dim)' }} className="ms-num">
-                            {hiddenNumbers ? '••%' : `${h.weightPct.toFixed(1)}%`}
-                          </span>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
 
+                  <div className="ms-table-scroll">
+                    <table className="ms-table">
+                      <thead>
+                        <tr>
+                          <th>Sector</th>
+                          <th className="num">Scrips</th>
+                          <th className="num">Value</th>
+                          <th className="num">Weight</th>
+                          <th className="num">Today</th>
+                          <th className="num">Total P/L</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {metrics.sectors.map((s) => (
+                          <tr
+                            key={s.sector}
+                            className="clickable-row"
+                            onClick={() => {
+                              setSectorFilter(s.sector);
+                              setActiveTab('holdings');
+                            }}
+                          >
+                            <td>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                                <span
+                                  style={{
+                                    width: 8,
+                                    height: 8,
+                                    borderRadius: 2,
+                                    background: s.color,
+                                  }}
+                                />
+                                <span>{maskText(s.sector, hiddenNames)}</span>
+                              </span>
+                            </td>
+                            <td className="num ms-mono">{s.count}</td>
+                            <td className="num ms-mono">
+                              {formatCurrency(s.value, nf, { compact: true, hidden: hiddenNumbers })}
+                            </td>
+                            <td className="num ms-mono">
+                              {hiddenNumbers ? '••%' : `${s.weightPct.toFixed(1)}%`}
+                            </td>
+                            <td
+                              className={`num ms-mono ${
+                                s.dailyPL > 0 ? 'ms-pos' : s.dailyPL < 0 ? 'ms-neg' : ''
+                              }`}
+                            >
+                              {formatCurrency(s.dailyPL, nf, {
+                                signed: true,
+                                compact: true,
+                                hidden: hiddenNumbers,
+                              })}
+                            </td>
+                            <td className={`num ms-mono ${s.profit >= 0 ? 'ms-pos' : 'ms-neg'}`}>
+                              {formatCurrency(s.profit, nf, {
+                                signed: true,
+                                compact: true,
+                                hidden: hiddenNumbers,
+                              })}{' '}
+                              ({formatPercent(s.profitPct, { decimals: 1, hidden: hiddenNumbers })})
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Movers & Heavyweights */}
               <div className="ms-grid two">
                 <div className="ms-card">
-                  <div className="ms-card-title">Today's Intraday Movers</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+                  <div className="ms-card-title">Today's Movers</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
                     <div>
-                      <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--green)', textTransform: 'uppercase', marginBottom: 8 }}>
-                        Top Gainers
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: 8 }}>
+                        Gainers
                       </div>
                       {metrics.dailyGainers.length === 0 ? (
-                        <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-dim)' }}>No gainers</p>
+                        <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>—</span>
                       ) : (
                         metrics.dailyGainers.map((h) => (
                           <div
                             key={h.symbol}
-                            style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.78rem', cursor: 'pointer' }}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              padding: '5px 0',
+                              borderBottom: '1px solid var(--border)',
+                              fontSize: '0.8rem',
+                              cursor: 'pointer',
+                            }}
                             onClick={() => setDrawerSymbol(h.symbol)}
-                            className="ms-num"
+                            className="ms-mono"
                           >
-                            <strong className="ms-mono">{maskText(h.symbol, hiddenNames)}</strong>
+                            <span>{maskText(h.symbol, hiddenNames)}</span>
                             <span className="ms-pos">{formatPercent(h.dailyChangePct)}</span>
                           </div>
                         ))
                       )}
                     </div>
                     <div>
-                      <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--red)', textTransform: 'uppercase', marginBottom: 8 }}>
-                        Top Losers
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: 8 }}>
+                        Losers
                       </div>
                       {metrics.dailyLosers.length === 0 ? (
-                        <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-dim)' }}>No losers</p>
+                        <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>—</span>
                       ) : (
                         metrics.dailyLosers.map((h) => (
                           <div
                             key={h.symbol}
-                            style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.78rem', cursor: 'pointer' }}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              padding: '5px 0',
+                              borderBottom: '1px solid var(--border)',
+                              fontSize: '0.8rem',
+                              cursor: 'pointer',
+                            }}
                             onClick={() => setDrawerSymbol(h.symbol)}
-                            className="ms-num"
+                            className="ms-mono"
                           >
-                            <strong className="ms-mono">{maskText(h.symbol, hiddenNames)}</strong>
+                            <span>{maskText(h.symbol, hiddenNames)}</span>
                             <span className="ms-neg">{formatPercent(h.dailyChangePct)}</span>
                           </div>
                         ))
@@ -1195,115 +1118,109 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                 </div>
 
                 <div className="ms-card">
-                  <div className="ms-card-title">Overall Portfolio Leaders & Drags</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-                    <div>
-                      <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--green)', textTransform: 'uppercase', marginBottom: 8 }}>
-                        Biggest Winners
-                      </div>
-                      {metrics.topGainers.length === 0 ? (
-                        <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-dim)' }}>None</p>
-                      ) : (
-                        metrics.topGainers.map((h) => (
-                          <div
-                            key={h.symbol}
-                            style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.78rem', cursor: 'pointer' }}
-                            onClick={() => setDrawerSymbol(h.symbol)}
-                            className="ms-num"
-                          >
-                            <strong className="ms-mono">{maskText(h.symbol, hiddenNames)}</strong>
-                            <span className="ms-pos">
-                              {formatCurrency(h.liveGainLoss, nf, { compact: true, signed: true, hidden: hiddenNumbers })}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--red)', textTransform: 'uppercase', marginBottom: 8 }}>
-                        Biggest Losers
-                      </div>
-                      {metrics.topLosers.length === 0 ? (
-                        <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-dim)' }}>None</p>
-                      ) : (
-                        metrics.topLosers.map((h) => (
-                          <div
-                            key={h.symbol}
-                            style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.78rem', cursor: 'pointer' }}
-                            onClick={() => setDrawerSymbol(h.symbol)}
-                            className="ms-num"
-                          >
-                            <strong className="ms-mono">{maskText(h.symbol, hiddenNames)}</strong>
-                            <span className="ms-neg">
-                              {formatCurrency(h.liveGainLoss, nf, { compact: true, hidden: hiddenNumbers })}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
+                  <div className="ms-card-title">
+                    <span>Largest Positions</span>
+                    <button
+                      type="button"
+                      className="ms-btn sm ghost"
+                      onClick={() => setActiveTab('holdings')}
+                    >
+                      View all
+                    </button>
                   </div>
+                  {metrics.heavyweights.length === 0 ? (
+                    <span style={{ fontSize: '0.8rem', color: 'var(--text-dim)' }}>
+                      Click Sync while logged into Mero Share to load holdings.
+                    </span>
+                  ) : (
+                    metrics.heavyweights.map((h) => (
+                      <div
+                        key={h.symbol}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '6px 0',
+                          borderBottom: '1px solid var(--border)',
+                          fontSize: '0.8rem',
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => setDrawerSymbol(h.symbol)}
+                        className="ms-mono"
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <strong>{maskText(h.symbol, hiddenNames)}</strong>
+                          <span style={{ color: 'var(--text-dim)', fontSize: '0.73rem' }}>
+                            {hiddenNumbers ? '••%' : `${h.weightPct.toFixed(1)}%`}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                          <span>{formatCurrency(h.liveValue, nf, { compact: true, hidden: hiddenNumbers })}</span>
+                          <span
+                            style={{ width: 64, textAlign: 'right' }}
+                            className={h.liveGainLoss >= 0 ? 'ms-pos' : 'ms-neg'}
+                          >
+                            {formatPercent(h.liveGainLossPct, { decimals: 1, hidden: hiddenNumbers })}
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             </div>
-          )}
-
-          {/* TAB: HEATMAP */}
-          {activeTab === 'heatmap' && (
-            <PortfolioHeatmap
-              holdings={metrics.holdings}
-              numberFormat={nf}
-              hiddenNumbers={hiddenNumbers}
-              hiddenNames={hiddenNames}
-              onSelectSymbol={(sym) => setDrawerSymbol(sym)}
-            />
           )}
 
           {/* TAB: HOLDINGS */}
           {activeTab === 'holdings' && (
             <div>
               <div className="ms-filter-bar">
-                <div className="ms-search-wrap">
-                  <IconSearch size={15} />
-                  <input
-                    ref={searchInputRef}
-                    className="ms-input"
-                    placeholder="Filter by symbol or sector... (Press /)"
-                    value={search}
-                    onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
-                  />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, flexWrap: 'wrap' }}>
+                  <div className="ms-search-wrap">
+                    <IconSearch size={14} />
+                    <input
+                      ref={searchInputRef}
+                      className="ms-input"
+                      placeholder="Filter symbol or sector…"
+                      value={search}
+                      onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+                    />
+                  </div>
+
+                  <select
+                    className="ms-select"
+                    value={sectorFilter}
+                    onChange={(e) => setSectorFilter((e.target as HTMLSelectElement).value)}
+                  >
+                    <option value="all">All sectors</option>
+                    {metrics.sectors.map((s) => (
+                      <option key={s.sector} value={s.sector}>
+                        {maskText(s.sector, hiddenNames)} ({s.count})
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
-                <select
-                  className="ms-select"
-                  value={sectorFilter}
-                  onChange={(e) => setSectorFilter((e.target as HTMLSelectElement).value)}
-                >
-                  <option value="all">All Sectors</option>
-                  {metrics.sectors.map((s) => (
-                    <option key={s.sector} value={s.sector}>
-                      {maskText(s.sector, hiddenNames)} ({s.count})
-                    </option>
+                <div className="ms-seg">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['profit', 'Profit'],
+                      ['loss', 'Loss'],
+                      ['zero_wacc', '0 WACC'],
+                      ['circuit', 'Circuit'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={statusFilter === key ? 'active' : ''}
+                      onClick={() => setStatusFilter(key)}
+                    >
+                      {label}
+                    </button>
                   ))}
-                </select>
-
-                {(
-                  [
-                    ['all', 'All'],
-                    ['profit', 'Profit'],
-                    ['loss', 'Loss'],
-                    ['zero_wacc', 'Zero WACC'],
-                    ['circuit', 'Circuit ±10%'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`ms-btn sm ${statusFilter === key ? 'accent' : ''}`}
-                    onClick={() => setStatusFilter(key)}
-                  >
-                    {label}
-                  </button>
-                ))}
+                </div>
               </div>
 
               <div className="ms-table-wrap">
@@ -1313,9 +1230,6 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                       <tr>
                         <th className="sortable" onClick={() => toggleSort('symbol')}>
                           Scrip {sortCol === 'symbol' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
-                        </th>
-                        <th className="sortable" onClick={() => toggleSort('sector')}>
-                          Sector
                         </th>
                         <th className="num sortable" onClick={() => toggleSort('units')}>
                           Units
@@ -1336,17 +1250,17 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                           Wt %
                         </th>
                         <th className="num sortable" onClick={() => toggleSort('liveGainLoss')}>
-                          Total Return
+                          P/L
                         </th>
-                        <th className="num">Breakeven / 20%</th>
-                        <th className="num">Quick</th>
+                        <th className="num">Breakeven</th>
+                        <th className="num" />
                       </tr>
                     </thead>
                     <tbody>
                       {filteredHoldings.length === 0 ? (
                         <tr>
-                          <td colSpan={11} style={{ textAlign: 'center', padding: 36, color: 'var(--text-dim)' }}>
-                            No holdings match your current filter.{' '}
+                          <td colSpan={10} style={{ textAlign: 'center', padding: 36, color: 'var(--text-dim)' }}>
+                            No holdings match your filter.{' '}
                             <button
                               type="button"
                               className="ms-btn sm"
@@ -1357,7 +1271,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                                 setStatusFilter('all');
                               }}
                             >
-                              Clear filters
+                              Reset
                             </button>
                           </td>
                         </tr>
@@ -1366,10 +1280,6 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                           const corp = corporateActions.filter(
                             (c) => c.symbol.toUpperCase() === h.symbol
                           );
-                          const railPct =
-                            h.goalPrice20 > 0
-                              ? Math.max(4, Math.min(100, (h.liveLtp / h.goalPrice20) * 100))
-                              : 0;
                           return (
                             <tr
                               key={h.symbol}
@@ -1377,35 +1287,30 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                               onClick={() => setDrawerSymbol(h.symbol)}
                             >
                               <td>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                                   <strong className="ms-mono">{maskText(h.symbol, hiddenNames)}</strong>
                                   {h.isCircuitUp && <span className="ms-badge green">+10%</span>}
                                   {h.isCircuitDown && <span className="ms-badge red">-10%</span>}
                                   {h.hasMissingWacc && <span className="ms-badge amber">0 WACC</span>}
-                                  {corp.slice(0, 2).map((c) => (
-                                    <span
-                                      key={c.id}
-                                      className={`ms-badge ${c.type === 'Dividend' ? 'green' : 'amber'}`}
-                                    >
+                                  {corp.slice(0, 1).map((c) => (
+                                    <span key={c.id} className="ms-badge">
                                       {c.type === 'Dividend' ? 'DIV' : 'RIGHT'}
                                     </span>
                                   ))}
                                 </div>
-                              </td>
-                              <td>
-                                <span style={{ fontSize: '0.73rem', color: 'var(--text-dim)' }}>
+                                <div style={{ fontSize: '0.71rem', color: 'var(--text-dim)' }}>
                                   {maskText(h.sector, hiddenNames)}
-                                </span>
+                                </div>
                               </td>
                               <td className="num ms-mono">
                                 {hiddenNumbers ? '••••' : formatNumber(h.units, nf)}
                                 {h.pendingBonusUnits > 0 && (
-                                  <div style={{ fontSize: '0.66rem', color: 'var(--amber)' }}>
-                                    +{h.pendingBonusUnits} bonus
+                                  <div style={{ fontSize: '0.68rem', color: 'var(--text-dim)' }}>
+                                    +{h.pendingBonusUnits}
                                   </div>
                                 )}
                               </td>
-                              <td className="num ms-mono" style={{ fontWeight: 700, color: 'var(--accent-strong)' }}>
+                              <td className="num ms-mono">
                                 {hiddenNumbers ? '••••' : h.liveLtp.toFixed(2)}
                               </td>
                               <td
@@ -1413,10 +1318,8 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                                   h.dailyPL > 0 ? 'ms-pos' : h.dailyPL < 0 ? 'ms-neg' : ''
                                 }`}
                               >
-                                <div style={{ fontWeight: 700 }}>
-                                  {formatPercent(h.dailyChangePct, { decimals: 2 })}
-                                </div>
-                                <div style={{ fontSize: '0.67rem', opacity: 0.85 }}>
+                                <div>{formatPercent(h.dailyChangePct, { decimals: 2 })}</div>
+                                <div style={{ fontSize: '0.69rem', opacity: 0.8 }}>
                                   {formatCurrency(h.dailyPL, nf, {
                                     signed: true,
                                     compact: true,
@@ -1424,79 +1327,66 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                                   })}
                                 </div>
                               </td>
-                              <td className="num ms-mono">
+                              <td className="num ms-mono" style={{ color: 'var(--text-muted)' }}>
                                 {hiddenNumbers ? '•••' : h.cost.toFixed(2)}
                                 {h.pendingBonusUnits > 0 && (
-                                  <div style={{ fontSize: '0.66rem', color: 'var(--amber)' }}>
-                                    Adj {hiddenNumbers ? '•••' : h.adjustedWacc.toFixed(2)}
+                                  <div style={{ fontSize: '0.68rem', color: 'var(--amber)' }}>
+                                    {hiddenNumbers ? '•••' : h.adjustedWacc.toFixed(2)} adj
                                   </div>
                                 )}
                               </td>
-                              <td className="num ms-mono" style={{ fontWeight: 700 }}>
+                              <td className="num ms-mono" style={{ fontWeight: 600 }}>
                                 {formatCurrency(h.liveValue, nf, { hidden: hiddenNumbers })}
                               </td>
                               <td
                                 className="num ms-mono"
                                 style={{
-                                  fontWeight: 700,
                                   color:
                                     h.weightPct > settings.concentrationThresholdPct
-                                      ? 'var(--red)'
+                                      ? 'var(--amber)'
                                       : 'var(--text-muted)',
                                 }}
                               >
                                 {hiddenNumbers ? '••%' : `${h.weightPct.toFixed(1)}%`}
                               </td>
-                              <td className="num ms-mono">
-                                <span className={`ms-badge ${h.liveGainLoss >= 0 ? 'green' : 'red'}`}>
+                              <td
+                                className={`num ms-mono ${
+                                  h.liveGainLoss >= 0 ? 'ms-pos' : 'ms-neg'
+                                }`}
+                              >
+                                <div style={{ fontWeight: 600 }}>
                                   {formatCurrency(h.liveGainLoss, nf, {
                                     signed: true,
                                     compact: true,
                                     hidden: hiddenNumbers,
-                                  })}{' '}
-                                  ({formatPercent(h.liveGainLossPct, { decimals: 1, hidden: hiddenNumbers })})
-                                </span>
-                              </td>
-                              <td className="num ms-mono" style={{ fontSize: '0.72rem' }}>
-                                <div>
-                                  {h.liveGainLoss < 0 ? (
-                                    <span style={{ color: 'var(--amber)', fontWeight: 700 }}>
-                                      BE {hiddenNumbers ? '•••' : h.breakevenPrice.toFixed(1)}
-                                    </span>
-                                  ) : (
-                                    <span className="ms-pos" style={{ fontWeight: 700 }}>
-                                      In Profit
-                                    </span>
-                                  )}
-                                  <span style={{ color: 'var(--text-dim)', marginLeft: 5 }}>
-                                    / {hiddenNumbers ? '•••' : h.goalPrice20.toFixed(0)}
-                                  </span>
+                                  })}
                                 </div>
-                                <div className="ms-price-rail">
-                                  <div
-                                    className="ms-price-rail-fill"
-                                    style={{
-                                      width: `${railPct}%`,
-                                      background: h.liveGainLoss >= 0 ? 'var(--green)' : 'var(--amber)',
-                                    }}
-                                  />
+                                <div style={{ fontSize: '0.69rem' }}>
+                                  {formatPercent(h.liveGainLossPct, {
+                                    decimals: 1,
+                                    hidden: hiddenNumbers,
+                                  })}
                                 </div>
                               </td>
-                              <td
-                                className="num"
-                                onClick={(e) => e.stopPropagation()}
-                              >
+                              <td className="num ms-mono" style={{ color: 'var(--text-dim)', fontSize: '0.75rem' }}>
+                                {h.liveGainLoss < 0
+                                  ? hiddenNumbers
+                                    ? '•••'
+                                    : h.breakevenPrice.toFixed(1)
+                                  : '—'}
+                              </td>
+                              <td className="num" onClick={(e) => e.stopPropagation()}>
                                 <div className="ms-row-actions">
                                   <button
                                     type="button"
-                                    className="ms-btn sm icon-only"
-                                    title="Exit & WACC Calculator"
+                                    className="ms-btn sm"
                                     onClick={() => {
                                       setCalcSymbol(h.symbol);
-                                      setActiveTab('calculators');
+                                      setToolsSubTab('calculators');
+                                      setActiveTab('tools');
                                     }}
                                   >
-                                    <IconCalculator size={13} />
+                                    Sim
                                   </button>
                                   {tmsUrl && (
                                     <a
@@ -1504,7 +1394,6 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="ms-btn sm"
-                                      title={`Open Broker TMS #${settings.brokerNumber}`}
                                     >
                                       TMS
                                     </a>
@@ -1519,9 +1408,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                     {filteredHoldings.length > 0 && (
                       <tfoot>
                         <tr className="ms-mono">
-                          <td colSpan={2}>
-                            Filtered Total ({filteredHoldings.length} scrips)
-                          </td>
+                          <td>Total ({filteredHoldings.length})</td>
                           <td className="num">
                             {hiddenNumbers ? '••••' : formatNumber(filteredTotals.units, nf)}
                           </td>
@@ -1565,16 +1452,21 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                   </table>
                 </div>
               </div>
-              <p style={{ fontSize: '0.73rem', color: 'var(--text-dim)', marginTop: 10 }}>
-                Click any row for Lots, 5%/7.5% CGT countdown, Bonus WACC, Research links & Notes •
-                Shortcuts: <span className="ms-kbd">⌘K</span> Command Palette •{' '}
-                <span className="ms-kbd">/</span> Search • <span className="ms-kbd">H</span> Privacy •{' '}
-                <span className="ms-kbd">D</span> Theme
-              </p>
             </div>
           )}
 
-          {/* TAB: STRESS TEST, ANALYTICS, TAX & REBALANCER */}
+          {/* TAB: HEATMAP */}
+          {activeTab === 'heatmap' && (
+            <PortfolioHeatmap
+              holdings={metrics.holdings}
+              numberFormat={nf}
+              hiddenNumbers={hiddenNumbers}
+              hiddenNames={hiddenNames}
+              onSelectSymbol={(sym) => setDrawerSymbol(sym)}
+            />
+          )}
+
+          {/* TAB: ANALYTICS */}
           {activeTab === 'analytics' && (
             <AnalyticsRiskTab
               metrics={metrics}
@@ -1595,7 +1487,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
               onSaveTargetWeights={async (weights) => {
                 await saveSettings({ targetSectorWeights: weights });
                 await reloadAll();
-                toast('Sector rebalance targets saved.', 'success');
+                toast('Rebalance targets saved.', 'success');
               }}
               onAddTransaction={async (tx: TransactionRecord) => {
                 await saveAccount({
@@ -1619,60 +1511,80 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
               onApplyPendingBonus={async (sym, units) => {
                 const next = { ...(activeAccount?.bonusShares ?? {}), [sym]: units };
                 await saveAccount({ bonusShares: next });
-                toast(`Added +${units} pending bonus shares for ${sym}.`, 'success');
+                toast(`Added +${units} pending bonus for ${sym}.`, 'success');
               }}
               onRefreshCorporate={handleRefreshCorporate}
             />
           )}
 
-          {/* TAB: CALCULATORS */}
-          {activeTab === 'calculators' && (
-            <div className="ms-grid three">
-              <ExitPlannerPanel
-                holdings={metrics.holdings}
-                initialSymbol={calcSymbol}
-                totalPortfolioValue={metrics.totalValue}
-                defaultInvestorType={settings.defaultInvestorType}
-                numberFormat={nf}
-                hidden={hiddenNumbers}
-              />
-              <WaccSimulatorPanel
-                holdings={metrics.holdings}
-                initialSymbol={calcSymbol}
-                numberFormat={nf}
-                hidden={hiddenNumbers}
-              />
-              <PositionSizingPanel
-                totalPortfolioValue={metrics.totalValue}
-                initialEntry={
-                  calcSymbol
-                    ? metrics.holdings.find((h) => h.symbol === calcSymbol)?.liveLtp
-                    : undefined
-                }
-                numberFormat={nf}
-                hidden={hiddenNumbers}
-              />
-            </div>
-          )}
+          {/* TAB: TOOLS (Calculators + Alerts & Watchlist) */}
+          {activeTab === 'tools' && (
+            <div>
+              <div style={{ marginBottom: 18 }}>
+                <div className="ms-seg">
+                  <button
+                    type="button"
+                    className={toolsSubTab === 'calculators' ? 'active' : ''}
+                    onClick={() => setToolsSubTab('calculators')}
+                  >
+                    Calculators (Exit, WACC, Sizing)
+                  </button>
+                  <button
+                    type="button"
+                    className={toolsSubTab === 'alerts' ? 'active' : ''}
+                    onClick={() => setToolsSubTab('alerts')}
+                  >
+                    Price Alerts & Watchlist ({activeAlerts.filter((a) => !a.triggered).length})
+                  </button>
+                </div>
+              </div>
 
-          {/* TAB: ALERTS & WATCHLIST */}
-          {activeTab === 'alerts' && (
-            <AlertsCenter
-              alerts={activeAlerts}
-              watchlist={activeWatchlist}
-              marketData={marketData}
-              numberFormat={nf}
-              hiddenNumbers={hiddenNumbers}
-              readOnlyFamilyMode={isFamilyView}
-              onSaveAlerts={async (alerts: PriceAlert[]) => {
-                await saveAccount({ priceAlerts: alerts });
-                toast('Price alerts updated.', 'success');
-              }}
-              onSaveWatchlist={async (watchlist: WatchlistItem[]) => {
-                await saveAccount({ watchlist });
-                toast('Watchlist updated.', 'success');
-              }}
-            />
+              {toolsSubTab === 'calculators' ? (
+                <div className="ms-grid three">
+                  <ExitPlannerPanel
+                    holdings={metrics.holdings}
+                    initialSymbol={calcSymbol}
+                    totalPortfolioValue={metrics.totalValue}
+                    defaultInvestorType={settings.defaultInvestorType}
+                    numberFormat={nf}
+                    hidden={hiddenNumbers}
+                  />
+                  <WaccSimulatorPanel
+                    holdings={metrics.holdings}
+                    initialSymbol={calcSymbol}
+                    numberFormat={nf}
+                    hidden={hiddenNumbers}
+                  />
+                  <PositionSizingPanel
+                    totalPortfolioValue={metrics.totalValue}
+                    initialEntry={
+                      calcSymbol
+                        ? metrics.holdings.find((h) => h.symbol === calcSymbol)?.liveLtp
+                        : undefined
+                    }
+                    numberFormat={nf}
+                    hidden={hiddenNumbers}
+                  />
+                </div>
+              ) : (
+                <AlertsCenter
+                  alerts={activeAlerts}
+                  watchlist={activeWatchlist}
+                  marketData={marketData}
+                  numberFormat={nf}
+                  hiddenNumbers={hiddenNumbers}
+                  readOnlyFamilyMode={isFamilyView}
+                  onSaveAlerts={async (alerts: PriceAlert[]) => {
+                    await saveAccount({ priceAlerts: alerts });
+                    toast('Alerts updated.', 'success');
+                  }}
+                  onSaveWatchlist={async (watchlist: WatchlistItem[]) => {
+                    await saveAccount({ watchlist });
+                    toast('Watchlist updated.', 'success');
+                  }}
+                />
+              )}
+            </div>
           )}
 
           {/* TAB: OPT-IN VEDIC */}
@@ -1684,21 +1596,31 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
               readOnlyFamilyMode={isFamilyView}
               onSaveProfile={async (vedicProfile: VedicProfile) => {
                 await saveAccount({ vedicProfile });
-                toast('Vedic birth chart updated.', 'success');
+                toast('Birth chart updated.', 'success');
               }}
             />
           )}
-        </div>
+        </main>
       </div>
 
-      {/* Command Palette (Ctrl/Cmd + K) */}
+      {/* Command Palette */}
       <CommandPalette
         open={cmdOpen}
         holdings={metrics.holdings}
         watchlist={activeWatchlist}
         onClose={() => setCmdOpen(false)}
         onSelectHolding={(sym) => setDrawerSymbol(sym)}
-        onNavigateTab={(tab) => setActiveTab(tab as TabKey)}
+        onNavigateTab={(tab) => {
+          if (tab === 'calculators') {
+            setToolsSubTab('calculators');
+            setActiveTab('tools');
+          } else if (tab === 'alerts') {
+            setToolsSubTab('alerts');
+            setActiveTab('tools');
+          } else {
+            setActiveTab(tab as TabKey);
+          }
+        }}
         onRunAction={(act) => {
           if (act === 'sync') handleSync();
           else if (act === 'refresh_ltp') handleRefreshMarket();
@@ -1734,18 +1656,18 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
           if (text) next[sym] = text;
           else delete next[sym];
           await saveAccount({ scriptNotes: next });
-          toast(`Note saved for ${sym}.`, 'success');
+          toast(`Saved note for ${sym}.`, 'success');
         }}
         onSaveBonus={async (sym, units) => {
           const next = { ...(activeAccount?.bonusShares ?? {}) };
           if (units > 0) next[sym] = units;
           else delete next[sym];
           await saveAccount({ bonusShares: next });
-          toast(`Pending bonus updated for ${sym}.`, 'success');
+          toast(`Updated pending bonus for ${sym}.`, 'success');
         }}
         onAddLot={async (lot: PurchaseLot) => {
           await saveAccount({ lots: [...(activeAccount?.lots ?? []), lot] });
-          toast(`Added purchase lot for ${lot.symbol}.`, 'success');
+          toast(`Added lot for ${lot.symbol}.`, 'success');
         }}
         onDeleteLot={async (lotId) => {
           await saveAccount({
@@ -1755,28 +1677,30 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
         }}
         onQuickAlert={(sym) => {
           setDrawerSymbol(null);
-          setActiveTab('alerts');
-          toast(`Add your target or stop-loss alert for ${sym}.`, 'info');
+          setToolsSubTab('alerts');
+          setActiveTab('tools');
+          toast(`Add alert for ${sym}.`, 'info');
         }}
         onOpenCalculator={(sym) => {
           setCalcSymbol(sym);
           setDrawerSymbol(null);
-          setActiveTab('calculators');
+          setToolsSubTab('calculators');
+          setActiveTab('tools');
         }}
       />
 
       {/* Goal Editor Modal */}
       <Modal
         open={goalModalOpen}
-        title="Set Portfolio Value Goal"
-        subtitle="Track your milestone progress in the executive banner."
+        title="Portfolio Goal"
+        subtitle="Target portfolio value in Nepali Rupees."
         onClose={() => setGoalModalOpen(false)}
       >
         <div className="ms-field">
-          <label>Target Portfolio Value (Rs.)</label>
+          <label>Target (Rs.)</label>
           <input
             type="number"
-            className="ms-input ms-num"
+            className="ms-input ms-mono"
             value={goalDraft}
             onInput={(e) => setGoalDraft((e.target as HTMLInputElement).value)}
           />
@@ -1787,17 +1711,17 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
           </button>
           <button
             type="button"
-            className="ms-btn accent"
+            className="ms-btn primary"
             onClick={async () => {
               const val = parseFloat(goalDraft);
               if (Number.isFinite(val) && val > 0) {
                 await saveAccount({ portfolioGoal: val });
-                toast('Portfolio goal updated!', 'success');
+                toast('Goal updated.', 'success');
               }
               setGoalModalOpen(false);
             }}
           >
-            Save Goal
+            Save
           </button>
         </div>
       </Modal>
