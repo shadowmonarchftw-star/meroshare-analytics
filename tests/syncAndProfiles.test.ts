@@ -63,11 +63,11 @@ describe('Mero Share sync', () => {
     expect(await api.fetchPortfolioViaApi(MINE, '13700')).toEqual([]);
   });
 
-  it('refuses to guess the account when several are saved', async () => {
+  it.each([[[MINE]], [[MINE, MOM]]])('refuses to guess the account when %j is saved', async (saved) => {
     vi.stubGlobal('fetch', async () => new Response('', { status: 500 }));
     const repo = await import('../src/storage/repository');
-    await repo.upsertProfile({ userKey: MINE, label: 'Me' });
-    await repo.upsertProfile({ userKey: MOM, label: 'Mom' });
+    for (const userKey of saved) await repo.upsertProfile({ userKey, label: 'Saved' });
+    await repo.setActiveUserKey(MINE);
     const before = JSON.stringify(store);
 
     const { runSmartSync } = await import('../src/sync/syncEngine');

@@ -57,11 +57,11 @@ export async function runSmartSync(options?: {
     const ownDetail = await fetchOwnDetail();
     const detectedBoid = ownDetail?.boid || detectBoidFromDomOrSession();
     const realProfiles = Object.keys(global.profiles).filter((k) => k !== 'default');
-    if (!detectedBoid && realProfiles.length > 1) {
-      // Guessing here could overwrite one family member's portfolio with another's
+    if (!detectedBoid && realProfiles.length > 0) {
+      // Even with one saved profile, someone else may be logged in; guessing could overwrite it
       throw new Error('Could not tell which account is logged in, so nothing was saved. Try again.');
     }
-    const userKey = detectedBoid || global.activeUserKey || 'default';
+    const userKey = detectedBoid || 'default';
     const clientCode = ownDetail?.clientCode;
 
     await upsertProfile({
