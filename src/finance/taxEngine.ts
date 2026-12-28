@@ -195,6 +195,8 @@ export interface RealizedSummary {
   sellCount: number;
   dividendCount: number;
   sellsMissingCost: number; // left out of totalRealizedPL because their cost is unknown
+  sellsMissingPrice: number; // left out for the same reason
+  estimatedSells: number;
 }
 
 export function summarizeRealizedLedger(
@@ -208,6 +210,8 @@ export function summarizeRealizedLedger(
     sellCount: 0,
     dividendCount: 0,
     sellsMissingCost: 0,
+    sellsMissingPrice: 0,
+    estimatedSells: 0,
   };
 
   for (const raw of transactions) {
@@ -217,6 +221,11 @@ export function summarizeRealizedLedger(
       summary.totalCashDividends += tx.netAmount ?? tx.price * tx.units;
     } else if (tx.type === 'SELL') {
       summary.sellCount++;
+      if (tx.price <= 0) {
+        summary.sellsMissingPrice++;
+        continue;
+      }
+      if (tx.estimated || tx.estimatedCost) summary.estimatedSells++;
       summary.totalCgtPaid += tx.cgt ?? 0;
       const cost = tx.costPerUnit ?? waccFallback[tx.symbol] ?? 0;
       if (cost <= 0) {
@@ -263,19 +272,29 @@ export function buildXirrInputs(params: {
     if (amount !== 0) e.flows.push({ date: d, amount });
   };
 
-  for (const lot of lots) add(lot.symbol, lot.purchaseDate, lot.units, -(lot.units * lot.rate));
+  // A scrip with a demat history already has its purchases in `transactions`
+  const inHistory = new Set(
+    transactions.filter((t) => t.source === 'MeroShare').map((t) => t.symbol)
+  );
+  const buyLots = lots.filter((l) => !inHistory.has(l.symbol));
+  const missingCost = new Set(
+    buyLots.filter((l) => l.rate <= 0).map((l) => l.symbol.trim().toUpperCase())
+  );
+
+  for (const lot of buyLots) add(lot.symbol, lot.purchaseDate, lot.units, -(lot.units * lot.rate));
   for (const raw of transactions) {
     const tx = withSaleCosts(raw, {});
     const gross = tx.units * tx.price;
-    if (tx.type === 'BUY') add(tx.symbol, tx.date, tx.units, -(gross + (tx.fees ?? 0)));
+    if (tx.type === 'TRANSFER' || (tx.price <= 0 && tx.type !== 'BONUS')) {
+      missingCost.add(tx.symbol.trim().toUpperCase());
+    } else if (tx.type === 'BUY' || tx.type === 'IPO' || tx.type === 'RIGHT') {
+      add(tx.symbol, tx.date, tx.units, -(gross + (tx.fees ?? 0)));
+    } else if (tx.type === 'BONUS') add(tx.symbol, tx.date, tx.units, 0);
     else if (tx.type === 'SELL') add(tx.symbol, tx.date, -tx.units, tx.netAmount ?? gross);
     else if (tx.type === 'DIVIDEND') add(tx.symbol, tx.date, 0, tx.netAmount ?? gross);
   }
 
   const held = new Map(holdings.map((h) => [h.symbol, h]));
-  const missingCost = new Set(
-    lots.filter((l) => l.rate <= 0).map((l) => l.symbol.trim().toUpperCase())
-  );
   const flows: CashFlow[] = [];
   let coveredSymbols = 0;
   for (const [symbol, e] of perSymbol) {

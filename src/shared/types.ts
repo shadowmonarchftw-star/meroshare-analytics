@@ -41,13 +41,35 @@ export interface TransactionRecord {
   id: string;
   symbol: string;
   date: string; // YYYY-MM-DD
-  type: 'BUY' | 'SELL' | 'DIVIDEND' | 'BONUS' | 'RIGHT';
-  units: number;
-  price: number;
+  type: 'BUY' | 'SELL' | 'DIVIDEND' | 'BONUS' | 'RIGHT' | 'IPO' | 'TRANSFER';
+  units: number; // negative for a transfer out
+  price: number; // 0 when unknown
   fees?: number;
   cgt?: number;
   netAmount?: number;
   costPerUnit?: number; // WACC at the time of sale
+  source?: 'MeroShare'; // derived from the demat history rather than typed in
+  estimated?: boolean; // price is a closing-price or par-value estimate
+  estimatedCost?: boolean; // costPerUnit rests on at least one estimated price
+}
+
+export type HistoryKind = 'BUY' | 'SELL' | 'IPO' | 'BONUS' | 'RIGHT' | 'TRANSFER';
+
+/** One row of Mero Share's transaction history. It carries units and settlement dates, never prices. */
+export interface HistoryEntry {
+  id: string;
+  symbol: string;
+  date: string; // YYYY-MM-DD, the day the shares moved
+  credit: number;
+  debit: number;
+  balance: number;
+  description: string;
+  kind: HistoryKind;
+}
+
+export interface TradePrice {
+  price: number; // 0 when no closing price could be found
+  estimated: boolean;
 }
 
 export interface EnrichedHolding extends Holding {
@@ -216,7 +238,9 @@ export interface AccountData {
   portfolio: Holding[];
   waccData: Record<string, number>;
   lots: PurchaseLot[];
-  transactions: TransactionRecord[];
+  transactions: TransactionRecord[]; // typed in by the user
+  history: HistoryEntry[];
+  tradePrices: Record<string, TradePrice>; // by HistoryEntry id
   ipoApplications: IpoApplication[];
   openIssues: OpenIssue[];
   portfolioGoal: number;

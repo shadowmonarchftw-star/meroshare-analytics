@@ -4,7 +4,7 @@ import {
   PREVIOUS_CLOSE_MIRROR_URLS,
 } from '../shared/constants';
 import type { MarketDataCache, MarketQuote } from '../shared/types';
-import { stripTags } from './html';
+import { parseTableRows, stripTags } from './html';
 
 type ScripDirectory = Record<string, { sector: string; companyName?: string; nepseId?: number }>;
 
@@ -33,16 +33,10 @@ function positive(raw: unknown): number | undefined {
  * Columns are located by header text, so a reordered table still parses and a renamed one returns null.
  */
 export function parseLiveTradingHtml(html: string): MarketFetchResult | null {
-  const rows = html.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi) ?? [];
-  const cellsOf = (row: string) =>
-    (row.match(/<t[hd][^>]*>[\s\S]*?<\/t[hd]>/gi) ?? []).map(stripTags);
-
-  const headerIdx = rows.findIndex((r) => {
-    const cells = cellsOf(r);
-    return cells.includes('Symbol') && cells.includes('LTP');
-  });
+  const rows = parseTableRows(html);
+  const headerIdx = rows.findIndex((cells) => cells.includes('Symbol') && cells.includes('LTP'));
   if (headerIdx < 0) return null;
-  const header = cellsOf(rows[headerIdx]);
+  const header = rows[headerIdx];
   const col = (name: string) => header.indexOf(name);
   const symbolCol = col('Symbol');
   const ltpCol = col('LTP');
@@ -52,8 +46,7 @@ export function parseLiveTradingHtml(html: string): MarketFetchResult | null {
   const asOf = html.match(/As of\s*:\s*(?:<[^>]*>\s*)*(\d{4}-\d{2}-\d{2})/i)?.[1];
 
   const data: Record<string, MarketQuote> = {};
-  for (const row of rows.slice(headerIdx + 1)) {
-    const cells = cellsOf(row);
+  for (const cells of rows.slice(headerIdx + 1)) {
     const symbol = cells[symbolCol]?.toUpperCase();
     const price = positive(cells[ltpCol]);
     if (!symbol || !price) continue;

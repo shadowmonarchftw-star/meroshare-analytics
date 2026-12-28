@@ -36,6 +36,7 @@ import {
 } from '../../finance/analytics';
 import { computeHealthGrade, computePortfolioBreadth } from '../../finance/insights';
 import { computeDaysToDate } from '../../finance/corporateMath';
+import { buildHistoryLedger } from '../../finance/tradeHistory';
 import {
   loadAllAccounts,
   loadGlobalState,
@@ -137,12 +138,12 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const toast = useCallback((message: string, kind: 'success' | 'error' | 'info' = 'info') => {
+  const toast = useCallback((message: string, kind: ToastItem['kind'] = 'info', ms = 3400) => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, message, kind }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3400);
+    }, ms);
   }, []);
 
   const reloadAll = useCallback(async () => {
@@ -244,6 +245,21 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
       scripDirectory: globalState?.scripDirectory,
     });
   }, [settings, isFamilyView, accounts, activeAccount, marketData, globalState?.scripDirectory]);
+
+  // Worked out per account, since cost and holding period belong to a single BOID
+  const trades = useMemo(
+    () =>
+      (isFamilyView ? accounts : activeAccount ? [activeAccount] : []).flatMap((a) =>
+        buildHistoryLedger({
+          history: a.history,
+          lots: a.lots,
+          prices: a.tradePrices,
+          manual: a.transactions,
+          investorType: settings?.defaultInvestorType,
+        })
+      ),
+    [isFamilyView, accounts, activeAccount, settings?.defaultInvestorType]
+  );
 
   const breadth = useMemo(
     () => computePortfolioBreadth(metrics?.holdings ?? []),
@@ -376,7 +392,12 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
         signal: ctrl.signal,
       });
       await reloadAll();
-      toast(`Synced ${res.holdingsCount} holdings`, 'success');
+      toast(
+        `Synced ${res.holdingsCount} holdings and ${res.historyCount} past transactions.`,
+        'success'
+      );
+      // Left up long enough to read or screenshot
+      if (res.problems.length > 0) toast(`Not read. ${res.problems.join('. ')}.`, 'info', 30_000);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Sync failed.', 'error');
     } finally {
@@ -1574,6 +1595,15 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                   ? accounts.flatMap((a) => a.transactions)
                   : activeAccount?.transactions ?? []
               }
+              trades={trades}
+              onSetTradePrice={async (id, price) => {
+                await saveAccount({
+                  tradePrices: {
+                    ...activeAccount?.tradePrices,
+                    [id]: { price, estimated: false },
+                  },
+                });
+              }}
               waccData={isFamilyView ? {} : activeAccount?.waccData ?? {}}
               targetSectorWeights={settings.targetSectorWeights}
               portfolioGoal={activeGoal}

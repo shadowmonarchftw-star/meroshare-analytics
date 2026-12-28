@@ -16,3 +16,10 @@ export function stripTags(html: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/** Cell text of every table row in an HTML string, header rows included. */
+export function parseTableRows(html: string): string[][] {
+  return (html.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi) ?? []).map((row) =>
+    (row.match(/<t[hd][^>]*>[\s\S]*?<\/t[hd]>/gi) ?? []).map(stripTags)
+  );
+}

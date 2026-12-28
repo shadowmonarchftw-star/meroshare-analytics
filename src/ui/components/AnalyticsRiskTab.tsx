@@ -16,12 +16,14 @@ import type {
 } from '../../shared/types';
 import { formatCurrency, formatPercent, maskText } from '../../shared/format';
 import { StressTestCard } from './StressTestCard';
+import { TradeHistoryCard } from './TradeHistoryCard';
 import { IconPlus, IconTrash } from './Icons';
 
 interface Props {
   metrics: PortfolioMetrics;
   lots: PurchaseLot[];
-  transactions: TransactionRecord[];
+  transactions: TransactionRecord[]; // typed in by the user
+  trades: TransactionRecord[]; // from the Mero Share history
   waccData: Record<string, number>;
   targetSectorWeights: Record<string, number>;
   portfolioGoal: number;
@@ -33,12 +35,14 @@ interface Props {
   onSaveTargetWeights: (weights: Record<string, number>) => void;
   onAddTransaction: (tx: TransactionRecord) => void;
   onDeleteTransaction: (id: string) => void;
+  onSetTradePrice: (id: string, price: number) => void;
 }
 
 export function AnalyticsRiskTab({
   metrics,
   lots,
   transactions,
+  trades,
   waccData,
   targetSectorWeights,
   portfolioGoal,
@@ -50,6 +54,7 @@ export function AnalyticsRiskTab({
   onSaveTargetWeights,
   onAddTransaction,
   onDeleteTransaction,
+  onSetTradePrice,
 }: Props) {
   const [draftWeights, setDraftWeights] = useState<Record<string, number>>(targetSectorWeights);
   const [txSym, setTxSym] = useState('');
@@ -61,15 +66,19 @@ export function AnalyticsRiskTab({
   const [txTier, setTxTier] = useState<InvestorType>(investorType);
 
   const realized = useMemo(
-    () => summarizeRealizedLedger(transactions, waccData),
-    [transactions, waccData]
+    () => summarizeRealizedLedger([...transactions, ...trades], waccData),
+    [transactions, trades, waccData]
   );
 
   const xirr = useMemo(() => {
-    const inputs = buildXirrInputs({ lots, transactions, holdings: metrics.holdings });
+    const inputs = buildXirrInputs({
+      lots,
+      transactions: [...transactions, ...trades],
+      holdings: metrics.holdings,
+    });
     const rate = calculateXirr(inputs.flows);
     return { ...inputs, pct: rate !== null ? rate * 100 : null };
-  }, [lots, transactions, metrics.holdings]);
+  }, [lots, transactions, trades, metrics.holdings]);
 
   const rebalanceDeltas = useMemo(
     () => computeRebalanceDeltas(metrics.sectors, metrics.totalValue, draftWeights),
@@ -257,8 +266,11 @@ export function AnalyticsRiskTab({
                   hidden: hiddenNumbers,
                 })}
               </div>
-              <div style={{ fontSize: '0.66rem', color: 'var(--text-dim)' }}>{realized.sellCount} sells logged
-                {realized.sellsMissingCost > 0 ? `, ${realized.sellsMissingCost} without a WACC` : ''}</div>
+              <div style={{ fontSize: '0.66rem', color: 'var(--text-dim)' }}>{realized.sellCount} {realized.sellCount === 1 ? 'sale' : 'sales'}
+                {realized.estimatedSells > 0 ? `, ${realized.estimatedSells} at est. prices` : ''}
+                {realized.sellsMissingCost + realized.sellsMissingPrice > 0
+                  ? `, ${realized.sellsMissingCost + realized.sellsMissingPrice} left out`
+                  : ''}</div>
             </div>
             <div style={{ background: 'var(--surface-2)', padding: 10, borderRadius: 10 }}>
               <div style={{ fontSize: '0.66rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
@@ -414,6 +426,15 @@ export function AnalyticsRiskTab({
           )}
         </div>
       </div>
+
+      <TradeHistoryCard
+        trades={trades}
+        numberFormat={numberFormat}
+        hiddenNumbers={hiddenNumbers}
+        hiddenNames={hiddenNames}
+        readOnly={readOnlyFamilyMode}
+        onSetPrice={onSetTradePrice}
+      />
 
       {/* Sector Rebalancer */}
       <div className="ms-card" style={{ marginBottom: 20 }}>

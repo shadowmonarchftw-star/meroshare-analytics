@@ -26,6 +26,7 @@
 - **Lot-Level CGT & LTCG Countdown** — Track purchase dates to separate Short-Term (`5%`) vs. Long-Term (`>365 days`, `3.75%`) units. Rates in force since 22 September 2026; logged sales use the rate on their own date and calculate exact rupee tax savings from holding past 365 days.
 - **Net Walk-Away Value, Realized P/L & XIRR** — See true after-fee, after-tax liquidation value plus Newton-Raphson annualized XIRR.
 - **True Breakeven & 20% Net Goal Solver** — Solves exact exit prices accounting for tiered fees and CGT.
+- **Trade History** — Sync brings in the past buys, sales, IPOs, bonus and right shares of every stock you hold, plus IPOs you were allotted, from Mero Share's own history page, with nothing to download or upload, and with profit after fees and CGT for each sale. Mero Share records no sale prices, so those start as that day's closing price, marked "est.", until you enter the real one.
 - **WACC Simulator, Pending Bonus Adjusted WACC & Position Sizing** — Average-down simulator, displayed Adj. WACC in holdings, and fixed-fractional risk sizing.
 - **Sector Rebalancing Planner & HHI Diversification Score** — Set target sector weights and see exact buy/trim rupee deltas.
 
@@ -38,7 +39,7 @@
 ### 🔒 Privacy, Security & Portability
 - **Zero-Server Architecture & Shadow DOM Isolation** — No publisher backend, zero external Google Fonts or CDN scripts, zero inline event handlers, and strict Mero Share API allowlisting.
 - **AES-GCM 256-bit Encrypted Backups** — Export and restore password-encrypted JSON backups (PBKDF2 SHA-256 + AES-GCM) alongside backward-compatible legacy v3 JSON restore.
-- **Fixed Host List** — Besides Mero Share, the extension can reach only ShareSansar (live prices, dividends, right shares) and two previous-close mirrors used when ShareSansar is down. None of your data is sent to them.
+- **Fixed Host List** — Besides Mero Share, the extension can reach only ShareSansar (live prices, dividends, right shares) and two previous-close mirrors used when ShareSansar is down. They never receive your scrips, units or BOID. To estimate the price of past trades, ShareSansar is asked for whole-market prices on the days you traded, so it sees those dates.
 - **Opt-In Vedic Jyotish Tab** — Optional, per-BOID Sidereal Rashi, Nakshatra, Lagna, Panchang, and Vimshottari Dasha tab (disabled by default; enable in Settings).
 
 ---

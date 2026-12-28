@@ -632,6 +632,17 @@
   user-select: none;
 }
 
+.ms-price-edit {
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dashed var(--border-strong);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .ms-table th.sortable {
   cursor: pointer;
 }

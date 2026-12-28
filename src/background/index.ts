@@ -5,15 +5,18 @@ import { extractQuoteNumbers, lookupMarketQuote, valuePortfolio } from '../finan
 import { computeDaysToDate } from '../finance/corporateMath';
 import { fetchResilientMarketData, shouldReplaceMarketCache } from '../data/marketData';
 import { fetchAllCorporateActions } from '../data/corporateScraper';
+import { openDailyCloses, type DailyCloses } from '../data/dailyCloses';
+import { estimateTradeDate, findUnpricedTrades, previousTradingWeekday } from '../finance/tradeHistory';
 import {
   ensureInstallDefaults,
+  loadAccountData,
   loadAllAccounts,
   loadGlobalState,
   saveAccountFields,
   setActiveUserKey,
   upsertProfile,
 } from '../storage/repository';
-import type { CorporateAction, MarketQuote, PriceAlert } from '../shared/types';
+import type { CorporateAction, HistoryEntry, MarketQuote, PriceAlert, TradePrice } from '../shared/types';
 
 const ALARM_LTP = 'ms_refresh_ltp';
 const ALARM_SNAPSHOT = 'ms_daily_snapshot';
@@ -249,6 +252,69 @@ async function refreshCorporateActions(force = false): Promise<{ updated: boolea
   return { updated: true, count: actions.length };
 }
 
+/** Days of prices fetched per run, about 3 seconds each. The rest follow on the next alarm. */
+const MAX_PRICE_DAYS = 40;
+/** How far to look back when the estimated trade day was a holiday or the scrip did not trade. */
+const MAX_LOOKBACK_DAYS = 7;
+
+async function saveTradePrices(userKey: string, found: Record<string, TradePrice>): Promise<void> {
+  // Read again right before writing: the user may have typed a real price meanwhile, and that one wins
+  const { tradePrices } = await loadAccountData(userKey);
+  await saveAccountFields(userKey, { tradePrices: { ...found, ...tradePrices } });
+}
+
+/** Fills in an estimated price, the closing price on the trade day, for every trade without one. */
+async function priceTrades(): Promise<{ priced: number }> {
+  type Pending = { userKey: string; entry: HistoryEntry; tries: number };
+  const byDate = new Map<string, Pending[]>();
+  const queue = (date: string, item: Pending) =>
+    byDate.set(date, [...(byDate.get(date) ?? []), item]);
+
+  for (const acc of await loadAllAccounts()) {
+    for (const entry of findUnpricedTrades(acc.history, acc.lots, acc.tradePrices)) {
+      queue(estimateTradeDate(entry.date), { userKey: acc.profile.userKey, entry, tries: 0 });
+    }
+  }
+  if (byDate.size === 0) return { priced: 0 };
+
+  const closesOn = await openDailyCloses();
+  if (!closesOn) return { priced: 0 };
+
+  let priced = 0;
+  for (let day = 0; day < MAX_PRICE_DAYS && byDate.size > 0; day++) {
+    // Newest first, so a trade pushed back a day always lands on a date still to come
+    const date = [...byDate.keys()].sort().pop()!;
+    const items = byDate.get(date)!;
+    byDate.delete(date);
+
+    const closes: DailyCloses | null = await closesOn(date);
+    if (!closes) break; // site unavailable or changed; try again on the next alarm
+
+    const found = new Map<string, Record<string, TradePrice>>();
+    for (const item of items) {
+      const price = closes[item.entry.symbol];
+      if (!price && item.tries < MAX_LOOKBACK_DAYS) {
+        queue(previousTradingWeekday(date), { ...item, tries: item.tries + 1 });
+        continue;
+      }
+      if (price) priced++;
+      const forUser = found.get(item.userKey) ?? {};
+      forUser[item.entry.id] = { price: price ?? 0, estimated: true };
+      found.set(item.userKey, forUser);
+    }
+    for (const [userKey, prices] of found) await saveTradePrices(userKey, prices);
+  }
+  return { priced };
+}
+
+let pricingRun: Promise<{ priced: number }> | null = null;
+function priceTradesOnce(): Promise<{ priced: number }> {
+  pricingRun ??= priceTrades().finally(() => {
+    pricingRun = null;
+  });
+  return pricingRun;
+}
+
 /**
  * Strictly allowlisted MeroShare API proxy:
  * - Verifies sender comes from https://meroshare.cdsc.com.np/
@@ -326,6 +392,7 @@ ext.alarms?.onAlarm.addListener((alarm) => {
     takeAllAccountSnapshots().catch(() => {});
   } else if (alarm.name === ALARM_CORPORATE) {
     refreshCorporateActions(false).catch(() => {});
+    priceTradesOnce().catch(() => {});
   }
 });
 
@@ -361,6 +428,13 @@ ext.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.type === 'REFRESH_CORPORATE_ACTIONS') {
     refreshCorporateActions(Boolean(request.force))
+      .then((res) => sendResponse({ ok: true, ...res }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (request.type === 'PRICE_TRADES') {
+    priceTradesOnce()
       .then((res) => sendResponse({ ok: true, ...res }))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;

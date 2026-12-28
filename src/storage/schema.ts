@@ -165,6 +165,8 @@ export function createEmptyAccountData(userKey: string, label?: string): Account
     waccData: {},
     lots: [],
     transactions: [],
+    history: [],
+    tradePrices: {},
     ipoApplications: [],
     openIssues: [],
     portfolioGoal: 5_000_000,

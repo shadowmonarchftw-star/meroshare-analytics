@@ -1,7 +1,7 @@
 import { sendRuntimeMessage } from '../shared/browser';
 import { ALLOWED_MEROSHARE_API_PREFIX, resolveSector } from '../shared/constants';
 import { getKathmanduDateParts } from '../shared/marketHours';
-import type { Holding, IpoApplication, OpenIssue, PurchaseLot } from '../shared/types';
+import type { Holding, IpoApplication, OpenIssue } from '../shared/types';
 
 export function getMeroShareAuthToken(): string | null {
   try {
@@ -19,6 +19,26 @@ export function getMeroShareAuthToken(): string | null {
   }
 }
 
+/** Reads a reply, or throws the reason it is unusable. Account numbers never end up in the message. */
+function parseReply<T>(status: number, text: string): T {
+  // The firewall answers with an HTML page and status 200
+  if (text.includes('Request Rejected')) throw new Error("blocked by Mero Share's firewall");
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = undefined;
+  }
+  if (status >= 200 && status < 300 && data !== undefined) return data as T;
+  const message = (data as { message?: unknown } | undefined)?.message;
+  const detail = typeof message === 'string' ? `, ${message.replace(/\d{6,}/g, '[number]').slice(0, 120)}` : '';
+  throw new Error(`HTTP ${status}${detail || (data === undefined ? ', not JSON' : '')}`);
+}
+
+export const reasonOf = (err: unknown): string =>
+  err instanceof Error ? err.message : 'unknown error';
+
+/** `endpoint` is the path below /api/, spelled exactly as Mero Share's own site calls it. */
 export async function callMeroShareApi<T = Record<string, unknown>>(
   endpoint: string,
   options: { method?: 'GET' | 'POST'; payload?: Record<string, unknown> } = {}
@@ -29,9 +49,11 @@ export async function callMeroShareApi<T = Record<string, unknown>>(
   }
 
   const cleanEndpoint = endpoint.replace(/^\/+/, '');
-  const url = `${ALLOWED_MEROSHARE_API_PREFIX}meroShare/${cleanEndpoint}`;
+  const url = `${ALLOWED_MEROSHARE_API_PREFIX}${cleanEndpoint}`;
   const method = options.method ?? 'POST';
   const body = method === 'POST' ? JSON.stringify(options.payload ?? {}) : undefined;
+
+  let directError: unknown;
 
   // Attempt 1: Direct fetch inside MeroShare origin (carries browser session cleanly)
   try {
@@ -49,14 +71,12 @@ export async function callMeroShareApi<T = Record<string, unknown>>(
         signal: controller.signal,
       });
 
-      if (resp.ok) {
-        return (await resp.json()) as T;
-      }
+      return parseReply<T>(resp.status, await resp.text());
     } finally {
       clearTimeout(timer);
     }
-  } catch {
-    // Fall back to allowlisted background proxy
+  } catch (err) {
+    directError = err; // Fall back to allowlisted background proxy
   }
 
   // Attempt 2: Background allowlisted proxy
@@ -73,14 +93,11 @@ export async function callMeroShareApi<T = Record<string, unknown>>(
     body,
   });
 
-  if (!proxyRes || !proxyRes.ok) {
-    throw new Error(
-      proxyRes?.error ||
-        `MeroShare API HTTP ${proxyRes?.status ?? 'ERR'} on ${cleanEndpoint}`
-    );
+  // Without a reply through the proxy, the first attempt knows the reason best
+  if (proxyRes?.status === undefined) {
+    throw directError instanceof Error ? directError : new Error(proxyRes?.error || 'no reply');
   }
-
-  return JSON.parse(proxyRes.text || '{}') as T;
+  return parseReply<T>(proxyRes.status, proxyRes.text ?? '');
 }
 
 export interface OwnDetailResult {
@@ -94,10 +111,10 @@ export interface OwnDetailResult {
 export async function fetchOwnDetail(): Promise<OwnDetailResult | null> {
   let raw: Record<string, unknown> | null = null;
   try {
-    raw = await callMeroShareApi<Record<string, unknown>>('ownDetail/', { method: 'GET' });
+    raw = await callMeroShareApi<Record<string, unknown>>('meroShare/ownDetail/', { method: 'GET' });
   } catch {
     try {
-      raw = await callMeroShareApi<Record<string, unknown>>('ownDetail/', {
+      raw = await callMeroShareApi<Record<string, unknown>>('meroShare/ownDetail/', {
         method: 'POST',
         payload: {},
       });
@@ -114,7 +131,7 @@ export async function fetchOwnDetail(): Promise<OwnDetailResult | null> {
   const boid = String(obj.demat ?? obj.boid ?? '').trim();
   if (!/^\d{16}$/.test(boid)) return null;
 
-  // MeroShare View/myPortfolio/ expects `clientCode` from ownDetail (e.g. "13700" or DP prefix)
+  // meroShareView/myPortfolio/ expects `clientCode` from ownDetail (e.g. "13700" or DP prefix)
   const rawClientCode = String(obj.clientCode ?? obj.dpCode ?? '').trim();
   const clientCode = rawClientCode || boid.slice(0, 8);
 
@@ -131,6 +148,7 @@ export async function fetchPortfolioViaApi(
   clientCode?: string,
   scripDirectory?: Record<string, { sector: string }>
 ): Promise<Holding[]> {
+  let lastError: unknown;
   const ltpDate = getKathmanduDateParts().dateStr;
   const candidateCodes = Array.from(
     new Set([clientCode, boid.slice(0, 8), boid].filter((c): c is string => Boolean(c)))
@@ -144,7 +162,7 @@ export async function fetchPortfolioViaApi(
 
     try {
       while (page <= 20) {
-        const res = await callMeroShareApi<Record<string, unknown>>('View/myPortfolio/', {
+        const res = await callMeroShareApi<Record<string, unknown>>('meroShareView/myPortfolio/', {
           method: 'POST',
           payload: {
             sortBy: 'script',
@@ -196,142 +214,108 @@ export async function fetchPortfolioViaApi(
       }
 
       if (results.length > 0) return results;
-    } catch {
-      // Try next clientCode format
+    } catch (err) {
+      lastError = err; // Try next clientCode format
     }
   }
 
+  if (lastError) throw lastError;
   return [];
 }
 
-/**
- * Combines stored lots with a fresh sync. Synced lots for a scrip replace its earlier synced lots,
- * so a changed WACC no longer duplicates them; lots typed in by hand are always kept.
- */
-export function mergeSyncedLots(existing: PurchaseLot[], synced: PurchaseLot[]): PurchaseLot[] {
-  const refreshed = new Set(synced.map((l) => l.symbol));
-  return [...existing.filter((l) => l.source === 'Manual' || !refreshed.has(l.symbol)), ...synced];
+const toNumber = (raw: unknown): number => {
+  const n = parseFloat(String(raw ?? '').replace(/,/g, ''));
+  return Number.isFinite(n) ? n : 0;
+};
+
+/** Mero Share mixes plain dates, zoned timestamps and epoch milliseconds. Returns a Kathmandu date. */
+export function toKathmanduDate(raw: unknown): string | undefined {
+  if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw) && !/T.*(Z|[+-]\d{2}:?\d{2})$/.test(raw)) {
+    return raw.slice(0, 10);
+  }
+  const moment = new Date(typeof raw === 'number' ? raw : String(raw ?? ''));
+  return Number.isNaN(moment.getTime()) ? undefined : getKathmanduDateParts(moment).dateStr;
 }
 
-export async function fetchWaccAndLotsViaApi(
-  boid: string,
-  clientCode?: string
-): Promise<{
-  waccMap: Record<string, number>;
-  lots: PurchaseLot[];
-}> {
-  const waccMap: Record<string, number> = {};
-  const lots: PurchaseLot[] = [];
-  const lotOccurrences = new Map<string, number>();
-  const code = clientCode || boid.slice(0, 8);
-
-  // Try MeroShare's primary WACC summary endpoint first, then myPurchase fallback
-  const endpoints = [
-    {
-      path: 'myPurchase/myWacc/',
-      buildPayload: (page: number, size: number) => ({
-        demat: boid,
-        clientCode: code,
-        page,
-        size,
-        sortAsc: true,
-      }),
-    },
-    {
-      path: 'View/myPurchase/',
-      buildPayload: (page: number, size: number) => ({
-        demat: [boid],
-        clientCode: code,
-        page,
-        size,
-        sortAsc: true,
-        searchSpec: [],
-      }),
-    },
-  ];
-
-  for (const ep of endpoints) {
-    let page = 1;
-    const size = 200;
-    lots.length = 0;
-    lotOccurrences.clear();
-    try {
-      while (page <= 25) {
-        const res = await callMeroShareApi<Record<string, unknown>>(ep.path, {
-          method: 'POST',
-          payload: ep.buildPayload(page, size),
-        });
-
-        const list = (res.meroShareMyPurchase ?? res.object ?? res.content ?? []) as Array<
-          Record<string, unknown>
-        >;
-        if (!Array.isArray(list) || list.length === 0) break;
-
-        for (const item of list) {
-          const sym = String(item.scrip ?? item.script ?? '').trim().toUpperCase();
-          const rate =
-            parseFloat(String(item.userWacc ?? item.wacc ?? item.waccRate ?? item.purchasePrice ?? 0)) ||
-            0;
-          if (sym && rate > 0) {
-            waccMap[sym] = rate;
-          }
-
-          const qty =
-            parseFloat(String(item.quantity ?? item.units ?? item.currentBalance ?? 0)) || 0;
-          const rawDate = String(
-            item.transactionDate ?? item.purchaseDate ?? item.createdDate ?? ''
-          ).slice(0, 10);
-          if (sym && qty > 0 && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
-            // Two identical buys on one day are two lots. The rate is left out of the ID because
-            // Mero Share reports the current WACC here, which changes with every later buy.
-            const base = `${sym}_${rawDate}_${qty}`;
-            const nth = (lotOccurrences.get(base) ?? 0) + 1;
-            lotOccurrences.set(base, nth);
-            lots.push({
-              id: nth === 1 ? base : `${base}_${nth}`,
-              symbol: sym,
-              purchaseDate: rawDate,
-              units: qty,
-              rate, // 0 when Mero Share has no WACC for it
-              source: 'Secondary',
-            });
-          }
-        }
-
-        if (list.length < size) break;
-        page++;
-      }
-
-      if (Object.keys(waccMap).length > 0) break;
-    } catch {
-      // Half a lot list would replace complete stored lots, so drop it and try the next endpoint
-      lots.length = 0;
+/** Runs a few requests at a time, since Mero Share's firewall blocks bursts. A failed item gives null. */
+async function mapGently<T, R>(items: T[], run: (item: T) => Promise<R>): Promise<Array<R | null>> {
+  const results: Array<R | null> = new Array(items.length).fill(null);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await run(items[i]).catch(() => null);
     }
-  }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  return results;
+}
 
-  return { waccMap, lots };
+/** WACC of every scrip. */
+export async function fetchWaccViaApi(boid: string): Promise<Record<string, number>> {
+  const report = await callMeroShareApi('myPurchase/waccReport/', { payload: { demat: boid } });
+  const rows = Array.isArray(report.waccReportResponse)
+    ? (report.waccReportResponse as Array<Record<string, unknown>>)
+    : [];
+  const waccMap: Record<string, number> = {};
+  for (const row of rows) {
+    const symbol = String(row.scrip ?? '').trim().toUpperCase();
+    const wacc = toNumber(row.averageBuyRate);
+    if (symbol && wacc > 0) waccMap[symbol] = wacc;
+  }
+  return waccMap;
 }
 
 function normalizeIpoStatus(raw: string): IpoApplication['status'] {
-  const s = raw.toLowerCase();
+  const s = raw.toLowerCase().replace(/_/g, ' ');
   if (s.includes('not allot') || s.includes('unallot')) return 'Not Allotted';
   if (s.includes('allot')) return 'Allotted';
-  if (s.includes('reject') || s.includes('block failed')) return 'Rejected';
-  if (s.includes('verif')) return 'Verified';
+  if (/reject|fail/.test(s)) return 'Rejected';
+  if (/verif|success|approve/.test(s)) return 'Verified'; // the bank has blocked the money
   if (s.includes('pend') || s.includes('submit')) return 'Pending';
   return 'Unknown';
 }
 
-export async function fetchAsbaDataViaApi(): Promise<{
-  applications: IpoApplication[];
-  openIssues: OpenIssue[];
+const isFinal = (a: IpoApplication): boolean =>
+  a.appliedUnits > 0 && ['Allotted', 'Not Allotted', 'Rejected'].includes(a.status);
+
+/** Units and results are only on each application's own page, so finished ones are not asked for again. */
+async function withResult(app: IpoApplication, today: string): Promise<IpoApplication> {
+  const detail = await callMeroShareApi(`meroShare/applicantForm/report/detail/${app.id}`, {
+    method: 'GET',
+  });
+  const allottedUnits = toNumber(detail.receivedKitta);
+  const appliedDate = toKathmanduDate(detail.appliedDate) ?? app.appliedDate;
+  let status = normalizeIpoStatus(String(detail.statusName ?? ''));
+  // Mero Share holds back the units until the result is published
+  const published = detail.stageName !== 'ALLOTMENT_RESULT_UPLOADED';
+  if (published && allottedUnits > 0) status = 'Allotted';
+  const ageDays = appliedDate ? (Date.parse(today) - Date.parse(appliedDate)) / 86_400_000 : 0;
+  // Banks release the money within weeks, so an old "blocked" status is just a missing result
+  if ((status === 'Pending' || status === 'Verified') && ageDays > 60) status = 'Unknown';
+  return {
+    ...app,
+    status,
+    appliedDate,
+    appliedUnits: toNumber(detail.appliedKitta),
+    allottedUnits: published ? allottedUnits : 0,
+    appliedAmount: toNumber(detail.amount),
+  };
+}
+
+/** A list is null when it could not be read, and empty when Mero Share has nothing to show. */
+export async function fetchAsbaDataViaApi(known: IpoApplication[] = []): Promise<{
+  applications: IpoApplication[] | null;
+  openIssues: OpenIssue[] | null;
+  problems: string[];
 }> {
-  const applications: IpoApplication[] = [];
-  const openIssues: OpenIssue[] = [];
+  const problems: string[] = [];
+  let applications: IpoApplication[] | null = null;
+  let openIssues: OpenIssue[] | null = null;
 
   try {
     const issueRes = await callMeroShareApi<Record<string, unknown>>(
-      'companyShare/applicableIssue/',
+      'meroShare/companyShare/applicableIssue/',
       {
         method: 'POST',
         payload: {
@@ -347,8 +331,9 @@ export async function fetchAsbaDataViaApi(): Promise<{
       }
     );
 
-    const list = (issueRes.object ?? issueRes.content ?? []) as Array<Record<string, unknown>>;
+    const list = (issueRes.object ?? issueRes.content) as Array<Record<string, unknown>>;
     if (Array.isArray(list)) {
+      openIssues = [];
       for (const item of list) {
         const companyName = String(item.companyName ?? '').trim();
         if (!companyName) continue;
@@ -366,13 +351,13 @@ export async function fetchAsbaDataViaApi(): Promise<{
         });
       }
     }
-  } catch {
-    // Non-fatal
+  } catch (err) {
+    problems.push(`Open issues: ${reasonOf(err)}`);
   }
 
   try {
     const appRes = await callMeroShareApi<Record<string, unknown>>(
-      'applicantForm/active/search/',
+      'meroShare/applicantForm/active/search/',
       {
         method: 'POST',
         payload: {
@@ -388,32 +373,45 @@ export async function fetchAsbaDataViaApi(): Promise<{
       }
     );
 
-    const list = (appRes.object ?? appRes.content ?? []) as Array<Record<string, unknown>>;
+    const list = (appRes.object ?? appRes.content) as Array<Record<string, unknown>>;
     if (Array.isArray(list)) {
-      for (const item of list) {
-        const companyName = String(item.companyName ?? '').trim();
-        if (!companyName) continue;
-        const statusName = String(item.statusName ?? item.meroshareRemark ?? '');
-        const appliedUnits = Number(item.appliedKitta) || 0;
-        const allottedUnits = Number(item.receivedKitta) || 0;
-        const appliedAmount = Number(item.amount) || appliedUnits * 100;
-        applications.push({
-          id: String(item.applicantFormId ?? `${companyName}_${item.appliedDate ?? ''}`),
-          companyName,
-          symbol: typeof item.scrip === 'string' ? item.scrip.toUpperCase() : undefined,
-          shareType: String(item.shareTypeName ?? 'IPO'),
-          appliedUnits,
-          allottedUnits,
-          appliedAmount,
-          status: allottedUnits > 0 ? 'Allotted' : normalizeIpoStatus(statusName),
-          appliedDate:
-            typeof item.appliedDate === 'string' ? item.appliedDate.slice(0, 10) : undefined,
-        });
-      }
+      const finished = new Map(known.filter(isFinal).map((a) => [a.id, a]));
+      const listed = list
+        .filter((item) => item.applicantFormId && item.companyName)
+        .map(
+          (item): IpoApplication => ({
+            id: String(item.applicantFormId),
+            companyName: String(item.companyName).trim(),
+            symbol: typeof item.scrip === 'string' ? item.scrip.toUpperCase() : undefined,
+            shareType: String(item.shareTypeName ?? 'IPO'),
+            appliedUnits: 0,
+            allottedUnits: 0,
+            appliedAmount: 0,
+            status: 'Unknown',
+          })
+        );
+      const today = getKathmanduDateParts().dateStr;
+      let failed = 0;
+      let failure = '';
+      const results = await mapGently(listed, async (app) => {
+        const done = finished.get(app.id);
+        if (done) return done;
+        try {
+          // Once the firewall has refused, asking for the others only annoys it
+          if (failure.includes('firewall')) throw new Error(failure);
+          return await withResult(app, today);
+        } catch (err) {
+          failed++;
+          failure = reasonOf(err);
+          return app;
+        }
+      });
+      applications = listed.map((app, i) => results[i] ?? app);
+      if (failed > 0) problems.push(`Results of ${failed} of ${listed.length} IPOs: ${failure}`);
     }
-  } catch {
-    // Non-fatal
+  } catch (err) {
+    problems.push(`IPO applications: ${reasonOf(err)}`);
   }
 
-  return { applications, openIssues };
+  return { applications, openIssues, problems };
 }

@@ -46,6 +46,8 @@ const ACCOUNT_FIELDS = [
   'waccData',
   'lots',
   'transactions',
+  'history',
+  'tradePrices',
   'ipoApplications',
   'openIssues',
   'portfolioGoal',
@@ -207,6 +209,11 @@ export async function loadAccountData(userKey: string): Promise<AccountData> {
     transactions: Array.isArray(get('transactions'))
       ? (get('transactions') as AccountData['transactions'])
       : [],
+    history: Array.isArray(get('history')) ? (get('history') as AccountData['history']) : [],
+    tradePrices:
+      get('tradePrices') && typeof get('tradePrices') === 'object'
+        ? (get('tradePrices') as AccountData['tradePrices'])
+        : {},
     ipoApplications: Array.isArray(get('ipoApplications'))
       ? (get('ipoApplications') as AccountData['ipoApplications'])
       : [],
@@ -369,6 +376,8 @@ export async function importBackupJson(
       toWrite[`${safeKey}_waccData`] = acc.waccData || {};
       toWrite[`${safeKey}_lots`] = Array.isArray(acc.lots) ? acc.lots : [];
       toWrite[`${safeKey}_transactions`] = Array.isArray(acc.transactions) ? acc.transactions : [];
+      toWrite[`${safeKey}_history`] = Array.isArray(acc.history) ? acc.history : [];
+      toWrite[`${safeKey}_tradePrices`] = acc.tradePrices || {};
       toWrite[`${safeKey}_ipoApplications`] = Array.isArray(acc.ipoApplications)
         ? acc.ipoApplications
         : [];

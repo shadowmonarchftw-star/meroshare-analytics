@@ -1,5 +1,6 @@
 import { sendRuntimeMessage } from '../shared/browser';
-import type { Holding, IpoApplication, OpenIssue, PurchaseLot, SyncProgress } from '../shared/types';
+import { withPurchaseDates } from '../finance/tradeHistory';
+import type { Holding, SyncProgress } from '../shared/types';
 import {
   loadAccountData,
   loadGlobalState,
@@ -10,12 +11,13 @@ import {
 } from '../storage/repository';
 import {
   fetchAsbaDataViaApi,
+  reasonOf,
   fetchOwnDetail,
   fetchPortfolioViaApi,
-  fetchWaccAndLotsViaApi,
+  fetchWaccViaApi,
   getMeroShareAuthToken,
-  mergeSyncedLots,
 } from './meroshareApi';
+import { readHistoryPage } from './historyPage';
 import { detectBoidFromDomOrSession, syncViaDomFallback } from './domScraper';
 
 export interface SyncResult {
@@ -24,7 +26,8 @@ export interface SyncResult {
   holdingsCount: number;
   missingWaccCount: number;
   ipoCount: number;
-  openIssuesCount: number;
+  historyCount: number;
+  problems: string[]; // one line per part that could not be read, with the reason
 }
 
 // Global lock flag so content/index.tsx NEVER unmounts the Shadow DOM overlay while DOM fallback runs behind it
@@ -79,10 +82,9 @@ export async function runSmartSync(options?: {
 
     let portfolio: Holding[] = [];
     let waccMap: Record<string, number> = {};
-    let lots: PurchaseLot[] = [];
-    let ipoApplications: IpoApplication[] = [];
-    let openIssues: OpenIssue[] = [];
     let method: 'api' | 'dom' = 'api';
+    const problems: string[] = [];
+    if (!ownDetail) problems.push('Account details: not readable, so the client code is a guess');
 
     try {
       report({
@@ -95,36 +97,9 @@ export async function runSmartSync(options?: {
       if (portfolio.length === 0) {
         throw new Error('Empty API portfolio response');
       }
-
+    } catch (err) {
       if (signal?.aborted) throw new Error('Sync cancelled.');
-
-      report({
-        step: 'wacc',
-        message: 'Fetching WACC & purchase lots...',
-        percent: 58,
-        method: 'api',
-      });
-      const waccRes = await fetchWaccAndLotsViaApi(userKey, clientCode);
-      waccMap = waccRes.waccMap;
-      lots = waccRes.lots;
-
-      // If API got portfolio cleanly but returned empty WACC, silently read WACC behind the locked overlay
-      if (Object.keys(waccMap).length === 0) {
-        report({
-          step: 'wacc',
-          message: 'Reading WACC in background (hidden)...',
-          percent: 65,
-          method: 'dom',
-        });
-        const domRes = await syncViaDomFallback(
-          global.scripDirectory,
-          (msg) => report({ step: 'wacc', message: msg, percent: 70, method: 'dom' }),
-          signal
-        );
-        waccMap = domRes.waccMap;
-      }
-    } catch {
-      if (signal?.aborted) throw new Error('Sync cancelled.');
+      problems.push(`Portfolio, read from the page instead: ${reasonOf(err)}`);
       method = 'dom';
       report({
         step: 'portfolio',
@@ -134,7 +109,7 @@ export async function runSmartSync(options?: {
       });
       const domRes = await syncViaDomFallback(
         global.scripDirectory,
-        (msg) => report({ step: 'wacc', message: msg, percent: 65, method: 'dom' }),
+        (msg) => report({ step: 'wacc', message: msg, percent: 50, method: 'dom' }),
         signal
       );
       portfolio = domRes.portfolio;
@@ -143,18 +118,72 @@ export async function runSmartSync(options?: {
 
     if (signal?.aborted) throw new Error('Sync cancelled.');
 
-    report({ step: 'asba', message: 'Syncing IPO / ASBA records...', percent: 82, method });
+    report({ step: 'wacc', message: 'Fetching WACC...', percent: 58, method });
     try {
-      const asba = await fetchAsbaDataViaApi();
-      ipoApplications = asba.applications;
-      openIssues = asba.openIssues;
-    } catch {
-      // Non-fatal
+      waccMap = { ...waccMap, ...(await fetchWaccViaApi(userKey)) };
+    } catch (err) {
+      problems.push(`WACC: ${reasonOf(err)}`);
+      // The page reading below still gives the WACC, without purchase dates
     }
+
+    if (Object.keys(waccMap).length === 0 && method === 'api') {
+      report({
+        step: 'wacc',
+        message: 'Reading WACC in background (hidden)...',
+        percent: 65,
+        method: 'dom',
+      });
+      try {
+        waccMap = (
+          await syncViaDomFallback(
+            global.scripDirectory,
+            (msg) => report({ step: 'wacc', message: msg, percent: 66, method: 'dom' }),
+            signal
+          )
+        ).waccMap;
+      } catch {
+        // The portfolio itself was read, so save it with the WACC from the last sync
+      }
+    }
+
+    if (signal?.aborted) throw new Error('Sync cancelled.');
+
+    const existingAccount = await loadAccountData(userKey);
+    report({ step: 'asba', message: 'Syncing IPO results...', percent: 68, method });
+    const asba = await fetchAsbaDataViaApi(existingAccount.ipoApplications);
+    problems.push(...asba.problems);
+
+    if (signal?.aborted) throw new Error('Sync cancelled.');
+
+    // Scrips sold before the first sync are only found if they came from an IPO
+    const held = portfolio.map((h) => h.symbol);
+    const allotted = (asba.applications ?? existingAccount.ipoApplications).flatMap((a) =>
+      a.status === 'Allotted' && a.symbol ? [a.symbol] : []
+    );
+    const symbols = [
+      ...new Set([...held, ...existingAccount.history.map((h) => h.symbol), ...allotted]),
+    ];
+    const { history, empty, error } = await readHistoryPage({
+      boid: userKey,
+      symbols,
+      known: existingAccount.history,
+      onProgress: (symbol, done) =>
+        report({
+          step: 'lots',
+          message: `Reading history of ${symbol} (${done + 1} of ${symbols.length})...`,
+          percent: 72 + Math.round((20 * done) / symbols.length),
+          method,
+        }),
+      signal,
+    });
+    if (error) problems.push(`History: ${error}`);
+    const missing = empty.filter((symbol) => held.includes(symbol));
+    if (!error && missing.length > 0) problems.push(`History: nothing shown for ${missing.join(', ')}`);
+
+    if (signal?.aborted) throw new Error('Sync cancelled.');
 
     report({ step: 'saving', message: 'Saving locally...', percent: 94, method });
 
-    const existingAccount = await loadAccountData(userKey);
     const mergedWacc = { ...existingAccount.waccData, ...waccMap };
 
     const processedPortfolio: Holding[] = portfolio.map((h) => {
@@ -175,10 +204,11 @@ export async function runSmartSync(options?: {
     await saveAccountFields(userKey, {
       portfolio: processedPortfolio,
       waccData: mergedWacc,
-      lots: mergeSyncedLots(existingAccount.lots, lots),
-      ipoApplications:
-        ipoApplications.length > 0 ? ipoApplications : existingAccount.ipoApplications,
-      openIssues: openIssues.length > 0 ? openIssues : existingAccount.openIssues,
+      ...(history.length > 0
+        ? { history, lots: withPurchaseDates(existingAccount.lots, history) }
+        : {}),
+      ipoApplications: asba.applications ?? existingAccount.ipoApplications,
+      openIssues: asba.openIssues ?? existingAccount.openIssues,
       vedicProfile: nextVedic,
       lastUpdated: new Date().toISOString(),
     });
@@ -190,6 +220,7 @@ export async function runSmartSync(options?: {
       dpName: ownDetail?.dpName,
     }).catch(() => {});
     sendRuntimeMessage({ type: 'RECORD_SNAPSHOT_NOW' }).catch(() => {});
+    sendRuntimeMessage({ type: 'PRICE_TRADES' }).catch(() => {});
 
     const missingWaccCount = processedPortfolio.filter((h) => h.cost <= 0).length;
     report({ step: 'done', message: 'Sync complete', percent: 100, method });
@@ -199,8 +230,9 @@ export async function runSmartSync(options?: {
       method,
       holdingsCount: processedPortfolio.length,
       missingWaccCount,
-      ipoCount: ipoApplications.length,
-      openIssuesCount: openIssues.length,
+      ipoCount: asba.applications?.length ?? 0,
+      historyCount: history.length,
+      problems,
     };
   } finally {
     // Ensure hash is back on #/dashboard before releasing the overlay lock
