@@ -1,6 +1,13 @@
 import { useMemo, useState } from 'preact/hooks';
 import { computeRebalanceDeltas, type PortfolioMetrics } from '../../finance/analytics';
-import { calculateXirr, summarizeRealizedLedger, type CashFlow } from '../../finance/taxEngine';
+import { CGT_RATES, formatRate } from '../../finance/nepseFees';
+import {
+  buildSellTransaction,
+  buildXirrInputs,
+  calculateXirr,
+  summarizeRealizedLedger,
+} from '../../finance/taxEngine';
+import { getKathmanduDateParts } from '../../shared/marketHours';
 import type {
   InvestorType,
   NumberFormatMode,
@@ -9,7 +16,7 @@ import type {
 } from '../../shared/types';
 import { formatCurrency, formatPercent, maskText } from '../../shared/format';
 import { StressTestCard } from './StressTestCard';
-import { IconPlus } from './Icons';
+import { IconPlus, IconTrash } from './Icons';
 
 interface Props {
   metrics: PortfolioMetrics;
@@ -25,6 +32,7 @@ interface Props {
   readOnlyFamilyMode: boolean;
   onSaveTargetWeights: (weights: Record<string, number>) => void;
   onAddTransaction: (tx: TransactionRecord) => void;
+  onDeleteTransaction: (id: string) => void;
 }
 
 export function AnalyticsRiskTab({
@@ -41,71 +49,64 @@ export function AnalyticsRiskTab({
   readOnlyFamilyMode,
   onSaveTargetWeights,
   onAddTransaction,
+  onDeleteTransaction,
 }: Props) {
   const [draftWeights, setDraftWeights] = useState<Record<string, number>>(targetSectorWeights);
   const [txSym, setTxSym] = useState('');
   const [txType, setTxType] = useState<'SELL' | 'DIVIDEND'>('SELL');
-  const [txDate, setTxDate] = useState(new Date().toISOString().slice(0, 10));
+  const [txDate, setTxDate] = useState(() => getKathmanduDateParts().dateStr);
   const [txUnits, setTxUnits] = useState('');
   const [txPrice, setTxPrice] = useState('');
+  const [txCost, setTxCost] = useState('');
+  const [txTier, setTxTier] = useState<InvestorType>(investorType);
 
   const realized = useMemo(
     () => summarizeRealizedLedger(transactions, waccData),
     [transactions, waccData]
   );
 
-  // Compute XIRR from recorded lots + realized cashflows + current net walk-away terminal value
-  const xirrPct = useMemo(() => {
-    const flows: CashFlow[] = [];
-    for (const lot of lots) {
-      const d = new Date(`${lot.purchaseDate}T00:00:00Z`);
-      if (!Number.isNaN(d.getTime()) && lot.units * lot.rate > 0) {
-        flows.push({ date: d, amount: -(lot.units * lot.rate) });
-      }
-    }
-    for (const tx of transactions) {
-      const d = new Date(`${tx.date}T00:00:00Z`);
-      if (Number.isNaN(d.getTime())) continue;
-      if (tx.type === 'BUY') {
-        flows.push({ date: d, amount: -(tx.units * tx.price + (tx.fees ?? 0)) });
-      } else if (tx.type === 'SELL' || tx.type === 'DIVIDEND') {
-        flows.push({ date: d, amount: tx.netAmount ?? tx.units * tx.price });
-      }
-    }
-    if (flows.length > 0 && metrics.totalNetWalkAwayValue > 0) {
-      flows.push({ date: new Date(), amount: metrics.totalNetWalkAwayValue });
-    }
-    const rate = calculateXirr(flows);
-    return rate !== null ? rate * 100 : null;
-  }, [lots, transactions, metrics.totalNetWalkAwayValue]);
+  const xirr = useMemo(() => {
+    const inputs = buildXirrInputs({ lots, transactions, holdings: metrics.holdings });
+    const rate = calculateXirr(inputs.flows);
+    return { ...inputs, pct: rate !== null ? rate * 100 : null };
+  }, [lots, transactions, metrics.holdings]);
 
   const rebalanceDeltas = useMemo(
     () => computeRebalanceDeltas(metrics.sectors, metrics.totalValue, draftWeights),
     [metrics.sectors, metrics.totalValue, draftWeights]
   );
-  const totalTargetPct = Object.values(draftWeights).reduce((s, v) => s + (Number(v) || 0), 0);
+  const totalTargetPct = rebalanceDeltas.reduce((s, d) => s + d.targetWeightPct, 0);
 
   const ltcgOpportunities = metrics.holdings
     .filter((h) => h.nearestLtcgDaysLeft !== null && h.nearestLtcgTaxSavings > 0)
     .sort((a, b) => (a.nearestLtcgDaysLeft ?? 999) - (b.nearestLtcgDaysLeft ?? 999));
 
+  const cleanSym = txSym.trim().toUpperCase();
+  const knownCost =
+    metrics.holdings.find((h) => h.symbol === cleanSym)?.cost || waccData[cleanSym] || 0;
+
   const submitTx = () => {
-    const sym = txSym.trim().toUpperCase();
-    const u = parseFloat(txUnits) || 0;
-    const p = parseFloat(txPrice) || 0;
-    if (!sym || u <= 0 || p <= 0) return;
-    onAddTransaction({
-      id: `tx_${sym}_${txDate}_${Date.now()}`,
-      symbol: sym,
-      date: txDate,
-      type: txType,
-      units: u,
-      price: p,
-      netAmount: txType === 'DIVIDEND' ? u * p : u * p,
-    });
+    const amount = parseFloat(txPrice) || 0;
+    const units = txType === 'DIVIDEND' ? 1 : parseFloat(txUnits) || 0;
+    if (!cleanSym || !txDate || units <= 0 || amount <= 0) return;
+    const id = `tx_${cleanSym}_${txDate}_${Date.now()}`;
+    onAddTransaction(
+      txType === 'DIVIDEND'
+        ? { id, symbol: cleanSym, date: txDate, type: 'DIVIDEND', units, price: amount, netAmount: amount }
+        : buildSellTransaction({
+            id,
+            symbol: cleanSym,
+            date: txDate,
+            units,
+            price: amount,
+            costPerUnit: parseFloat(txCost) || knownCost,
+            investorType: txTier,
+          })
+    );
     setTxSym('');
     setTxUnits('');
     setTxPrice('');
+    setTxCost('');
   };
 
   const maxRetBucket = Math.max(...Object.values(metrics.returnBuckets), 1);
@@ -210,9 +211,11 @@ export function AnalyticsRiskTab({
         <div className="ms-card">
           <div className="ms-card-title">
             <span>Tax Optimization, Realized P/L & XIRR</span>
-            {xirrPct !== null && (
-              <span className={`ms-badge ${xirrPct >= 0 ? 'green' : 'red'} ms-num`}>
-                XIRR: {formatPercent(xirrPct, { decimals: 1, hidden: hiddenNumbers })}
+            {xirr.pct !== null && (
+              <span className={`ms-badge ${xirr.pct >= 0 ? 'green' : 'red'} ms-num`}
+                title={`Based on the ${xirr.coveredSymbols} of ${xirr.totalSymbols} holdings whose recorded buys match the units held`}
+              >
+                XIRR {formatPercent(xirr.pct, { decimals: 1, hidden: hiddenNumbers })} ({xirr.coveredSymbols}/{xirr.totalSymbols} scrips)
               </span>
             )}
           </div>
@@ -254,7 +257,8 @@ export function AnalyticsRiskTab({
                   hidden: hiddenNumbers,
                 })}
               </div>
-              <div style={{ fontSize: '0.66rem', color: 'var(--text-dim)' }}>{realized.sellCount} sells logged</div>
+              <div style={{ fontSize: '0.66rem', color: 'var(--text-dim)' }}>{realized.sellCount} sells logged
+                {realized.sellsMissingCost > 0 ? `, ${realized.sellsMissingCost} without a WACC` : ''}</div>
             </div>
             <div style={{ background: 'var(--surface-2)', padding: 10, borderRadius: 10 }}>
               <div style={{ fontSize: '0.66rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
@@ -273,7 +277,7 @@ export function AnalyticsRiskTab({
           {ltcgOpportunities.length > 0 && (
             <div style={{ marginBottom: 12 }}>
               <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--accent)', marginBottom: 6 }}>
-                5% LTCG Countdown Tax Savings
+                Wait for {formatRate(CGT_RATES.individual_long)} CGT (now {formatRate(CGT_RATES.individual_short)})
               </div>
               {ltcgOpportunities.slice(0, 4).map((h) => (
                 <div
@@ -305,50 +309,107 @@ export function AnalyticsRiskTab({
               <div style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-dim)', marginBottom: 6 }}>
                 Log Realized Sell or Cash Dividend
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '0.9fr 0.9fr 1fr 0.8fr 0.8fr auto', gap: 6 }}>
+              <div className="ms-tx-form">
                 <input
                   className="ms-input"
-                  style={{ height: 32, padding: '0 8px', fontSize: '0.75rem' }}
                   placeholder="Symbol"
+                  aria-label="Symbol"
                   value={txSym}
                   onInput={(e) => setTxSym((e.target as HTMLInputElement).value.toUpperCase())}
                 />
                 <select
                   className="ms-select"
-                  style={{ height: 32, padding: '0 6px', fontSize: '0.75rem' }}
+                  aria-label="Entry type"
                   value={txType}
                   onChange={(e) => setTxType((e.target as HTMLSelectElement).value as 'SELL' | 'DIVIDEND')}
                 >
                   <option value="SELL">Sell</option>
-                  <option value="DIVIDEND">Cash Div</option>
+                  <option value="DIVIDEND">Cash dividend</option>
                 </select>
                 <input
                   type="date"
                   className="ms-input"
-                  style={{ height: 32, padding: '0 6px', fontSize: '0.73rem' }}
+                  aria-label="Date"
                   value={txDate}
                   onInput={(e) => setTxDate((e.target as HTMLInputElement).value)}
                 />
+                {txType === 'SELL' && (
+                  <input
+                    type="number"
+                    className="ms-input ms-num"
+                    placeholder="Units"
+                    aria-label="Units sold"
+                    value={txUnits}
+                    onInput={(e) => setTxUnits((e.target as HTMLInputElement).value)}
+                  />
+                )}
                 <input
                   type="number"
                   className="ms-input ms-num"
-                  style={{ height: 32, padding: '0 6px', fontSize: '0.75rem' }}
-                  placeholder={txType === 'DIVIDEND' ? '1' : 'Units'}
-                  value={txUnits}
-                  onInput={(e) => setTxUnits((e.target as HTMLInputElement).value)}
-                />
-                <input
-                  type="number"
-                  className="ms-input ms-num"
-                  style={{ height: 32, padding: '0 6px', fontSize: '0.75rem' }}
-                  placeholder={txType === 'DIVIDEND' ? 'Net Rs' : 'Price'}
+                  placeholder={txType === 'DIVIDEND' ? 'Net Rs. received' : 'Sell price'}
+                  aria-label={txType === 'DIVIDEND' ? 'Net rupees received' : 'Sell price per unit'}
                   value={txPrice}
                   onInput={(e) => setTxPrice((e.target as HTMLInputElement).value)}
                 />
-                <button type="button" className="ms-btn sm accent" style={{ height: 32 }} onClick={submitTx}>
-                  <IconPlus size={14} />
+                {txType === 'SELL' && (
+                  <>
+                    <input
+                      type="number"
+                      className="ms-input ms-num"
+                      placeholder={knownCost > 0 ? `WACC ${knownCost.toFixed(2)}` : 'WACC'}
+                      aria-label="WACC per unit at the time of sale"
+                      value={txCost}
+                      onInput={(e) => setTxCost((e.target as HTMLInputElement).value)}
+                    />
+                    <select
+                      className="ms-select"
+                      aria-label="Holding period"
+                      value={txTier}
+                      onChange={(e) => setTxTier((e.target as HTMLSelectElement).value as InvestorType)}
+                    >
+                      <option value="individual_short">Held up to 365 days</option>
+                      <option value="individual_long">Held over 365 days</option>
+                      <option value="institutional">Institutional</option>
+                    </select>
+                  </>
+                )}
+                <button type="button" className="ms-btn accent" onClick={submitTx}>
+                  <IconPlus size={14} /> Add
                 </button>
               </div>
+              {txType === 'SELL' && (
+                <p style={{ margin: '6px 0 0', fontSize: '0.7rem', color: 'var(--text-dim)' }}>
+                  Broker fees and the CGT rate in force on the sale date are deducted for you.
+                </p>
+              )}
+            </div>
+          )}
+          {transactions.length > 0 && (
+            <div style={{ marginTop: 12, maxHeight: 180, overflowY: 'auto' }}>
+              {[...transactions]
+                .sort((a, b) => b.date.localeCompare(a.date))
+                .map((tx) => (
+                  <div key={tx.id} className="ms-tx-row ms-num">
+                    <span>
+                      <strong>{maskText(tx.symbol, hiddenNames)}</strong>{' '}
+                      {tx.type === 'DIVIDEND' ? 'dividend' : `${tx.type.toLowerCase()} ${tx.units}`}
+                      <span style={{ color: 'var(--text-dim)' }}> · {tx.date}</span>
+                    </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      {formatCurrency(tx.netAmount ?? tx.units * tx.price, numberFormat, { hidden: hiddenNumbers })}
+                      {!readOnlyFamilyMode && (
+                        <button
+                          type="button"
+                          className="ms-btn sm ghost icon-only"
+                          aria-label={`Remove ${tx.symbol} entry`}
+                          onClick={() => onDeleteTransaction(tx.id)}
+                        >
+                          <IconTrash size={12} />
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                ))}
             </div>
           )}
         </div>

@@ -22,15 +22,15 @@
 - **Nepali (Lakh/Crore) & International Numbering** — Switch seamlessly between `Rs. 12,34,567` (Lakhs/Crores) and `Rs. 1,234,567`.
 
 ### 🧮 NEPSE Tax, Fee & Planning Engine
-- **Exit Planner (5% / 7.5% / 10% CGT)** — Exact SEBON brokerage slabs (`0.36%` down to `0.24%`, min Rs. 10), SEBON fee (`0.015%`), DP fee (`Rs. 25`), and exact CGT tier selection.
-- **Lot-Level CGT & LTCG Countdown** — Track purchase dates to separate Short-Term (`7.5%`) vs. Long-Term (`>365 days`, `5%`) units and calculate exact rupee tax savings from holding past 365 days.
+- **Exit Planner (3.75% / 5% / 10% CGT)** — Exact SEBON brokerage slabs (`0.36%` down to `0.24%`, min Rs. 10), SEBON fee (`0.015%`), DP fee (`Rs. 25`), and exact CGT tier selection.
+- **Lot-Level CGT & LTCG Countdown** — Track purchase dates to separate Short-Term (`5%`) vs. Long-Term (`>365 days`, `3.75%`) units. Rates in force since 22 September 2026; logged sales use the rate on their own date and calculate exact rupee tax savings from holding past 365 days.
 - **Net Walk-Away Value, Realized P/L & XIRR** — See true after-fee, after-tax liquidation value plus Newton-Raphson annualized XIRR.
 - **True Breakeven & 20% Net Goal Solver** — Solves exact exit prices accounting for tiered fees and CGT.
 - **WACC Simulator, Pending Bonus Adjusted WACC & Position Sizing** — Average-down simulator, displayed Adj. WACC in holdings, and fixed-fractional risk sizing.
 - **Sector Rebalancing Planner & HHI Diversification Score** — Set target sector weights and see exact buy/trim rupee deltas.
 
 ### 🔔 Corporate Actions, IPO/ASBA & Alerts
-- **Smart Corporate Action Projections** — Calculates your exact expected bonus shares, net cash dividend (after 5% dividend tax), right share cash needed, book-closure countdown, and post-adjustment theoretical price.
+- **Smart Corporate Action Projections** — Calculates your exact expected bonus shares, net cash dividend (after 5% tax on the cash and on the bonus at par), right share cash needed, book-closure countdown, and post-adjustment theoretical price.
 - **IPO / ASBA Analytics** — Syncs open issues and application report to calculate your real IPO allotment hit rate and blocked ASBA cash.
 - **Multi-Alert Center & Watchlist** — Unlimited alerts per scrip (Price Above, Price Below, Daily +%/−% Move, ±10% Circuit Breaker) plus a non-owned scrip Watchlist.
 - **Broker TMS Launch & Research Links** — Configure your NEPSE Broker Number (e.g., `58` → `tms58.nepsetms.com.np`) plus 1-click links to Nepsense, NEPSE Official, ShareSansar, NepseAlpha, and Chukul.
@@ -38,7 +38,7 @@
 ### 🔒 Privacy, Security & Portability
 - **Zero-Server Architecture & Shadow DOM Isolation** — No publisher backend, zero external Google Fonts or CDN scripts, zero inline event handlers, and strict Mero Share API allowlisting.
 - **AES-GCM 256-bit Encrypted Backups** — Export and restore password-encrypted JSON backups (PBKDF2 SHA-256 + AES-GCM) alongside backward-compatible legacy v3 JSON restore.
-- **Optional Host Permissions** — Third-party LTP mirrors and ShareSansar are requested on-demand rather than upfront.
+- **Fixed Host List** — Besides Mero Share, the extension can reach only ShareSansar (live prices, dividends, right shares) and two previous-close mirrors used when ShareSansar is down. None of your data is sent to them.
 - **Opt-In Vedic Jyotish Tab** — Optional, per-BOID Sidereal Rashi, Nakshatra, Lagna, Panchang, and Vimshottari Dasha tab (disabled by default; enable in Settings).
 
 ---

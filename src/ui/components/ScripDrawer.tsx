@@ -10,6 +10,8 @@ import {
   RESEARCH_VENDORS,
 } from '../../shared/constants';
 import { formatCurrency, formatNumber, formatPercent, maskText } from '../../shared/format';
+import { CGT_RATES, formatRate } from '../../finance/nepseFees';
+import { getKathmanduDateParts } from '../../shared/marketHours';
 import { daysBetween, LTCG_THRESHOLD_DAYS } from '../../finance/taxEngine';
 import { Drawer } from './Modal';
 import { IconBell, IconCalculator, IconExternal, IconPlus, IconTrash } from './Icons';
@@ -33,6 +35,9 @@ interface Props {
   onOpenCalculator: (symbol: string) => void;
 }
 
+const LONG_RATE = formatRate(CGT_RATES.individual_long);
+const SHORT_RATE = formatRate(CGT_RATES.individual_short);
+
 export function ScripDrawer({
   holding,
   note,
@@ -53,7 +58,7 @@ export function ScripDrawer({
 }: Props) {
   const [draftNote, setDraftNote] = useState(note);
   const [draftBonus, setDraftBonus] = useState(String(holding?.pendingBonusUnits ?? 0));
-  const [lotDate, setLotDate] = useState(new Date().toISOString().slice(0, 10));
+  const [lotDate, setLotDate] = useState(() => getKathmanduDateParts().dateStr);
   const [lotUnits, setLotUnits] = useState('');
   const [lotRate, setLotRate] = useState('');
 
@@ -61,7 +66,7 @@ export function ScripDrawer({
     setDraftNote(note);
     setDraftBonus(String(holding?.pendingBonusUnits ?? 0));
     setLotUnits(holding ? String(holding.units) : '');
-    setLotRate(holding ? String(holding.cost.toFixed(2)) : '');
+    setLotRate(holding?.cost ? holding.cost.toFixed(2) : '');
   }, [holding?.symbol, note, holding?.pendingBonusUnits]);
 
   if (!holding) return null;
@@ -101,10 +106,16 @@ export function ScripDrawer({
           <div style={{ fontSize: '1.15rem', fontWeight: 800, marginTop: 4 }}>
             {formatCurrency(holding.liveValue, numberFormat, { hidden: hiddenNumbers })}
           </div>
-          <div style={{ fontSize: '0.74rem', marginTop: 2 }} className={holding.liveGainLoss >= 0 ? 'ms-pos' : 'ms-neg'}>
-            {formatCurrency(holding.liveGainLoss, numberFormat, { signed: true, hidden: hiddenNumbers })} (
-            {formatPercent(holding.liveGainLossPct, { hidden: hiddenNumbers })})
-          </div>
+          {holding.costedUnits > 0 ? (
+            <div style={{ fontSize: '0.74rem', marginTop: 2 }} className={holding.liveGainLoss >= 0 ? 'ms-pos' : 'ms-neg'}>
+              {formatCurrency(holding.liveGainLoss, numberFormat, { signed: true, hidden: hiddenNumbers })} (
+              {formatPercent(holding.liveGainLossPct, { hidden: hiddenNumbers })})
+            </div>
+          ) : (
+            <div style={{ fontSize: '0.74rem', marginTop: 2, color: 'var(--text-dim)' }}>
+              P/L unknown: no WACC yet
+            </div>
+          )}
         </div>
 
         <div style={{ background: 'var(--surface-2)', padding: 12, borderRadius: 10 }} className="ms-num">
@@ -147,13 +158,13 @@ export function ScripDrawer({
         <div>
           <div style={{ color: 'var(--text-dim)' }}>True Breakeven</div>
           <div style={{ fontWeight: 700, marginTop: 2, color: 'var(--amber)' }}>
-            Rs. {holding.breakevenPrice.toFixed(2)}
+            {holding.costedUnits > 0 ? `Rs. ${holding.breakevenPrice.toFixed(2)}` : '—'}
           </div>
         </div>
         <div>
           <div style={{ color: 'var(--text-dim)' }}>20% Net Goal</div>
           <div style={{ fontWeight: 700, marginTop: 2, color: 'var(--green)' }}>
-            Rs. {holding.goalPrice20.toFixed(2)}
+            {holding.costedUnits > 0 ? `Rs. ${holding.goalPrice20.toFixed(2)}` : '—'}
           </div>
         </div>
       </div>
@@ -265,16 +276,18 @@ export function ScripDrawer({
         </div>
       )}
 
-      {/* Purchase Lots & 5% vs 7.5% CGT Tracker */}
+      {/* Purchase Lots & CGT Tracker */}
       <div style={{ marginBottom: 18, padding: 12, background: 'var(--surface-2)', borderRadius: 10 }}>
         <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-dim)', marginBottom: 8 }}>
-          Purchase Lots & CGT Holding Period (5% vs 7.5%)
+          Purchase Lots & CGT Holding Period ({LONG_RATE} vs {SHORT_RATE})
         </div>
 
         {holding.nearestLtcgDaysLeft !== null && holding.nearestLtcgTaxSavings > 0 && (
           <div className="ms-banner info" style={{ padding: '8px 10px', marginBottom: 10, fontSize: '0.75rem' }}>
-            Hold {holding.nearestLtcgDaysLeft} more days for 5% LTCG to save{' '}
-            <strong>{formatCurrency(holding.nearestLtcgTaxSavings, numberFormat, { hidden: hiddenNumbers })}</strong>!
+            <span>
+              Hold {holding.nearestLtcgDaysLeft} more days for {LONG_RATE} CGT to save{' '}
+              <strong>{formatCurrency(holding.nearestLtcgTaxSavings, numberFormat, { hidden: hiddenNumbers })}</strong>.
+            </span>
           </div>
         )}
 
@@ -299,11 +312,11 @@ export function ScripDrawer({
                   className="ms-num"
                 >
                   <div>
-                    <strong>{lot.purchaseDate}</strong> • {lot.units} u @ Rs. {lot.rate}
+                    <strong>{lot.purchaseDate}</strong> • {lot.units} u{lot.rate > 0 ? ` @ Rs. ${lot.rate}` : ''}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span className={`ms-badge ${isLt ? 'green' : 'amber'}`}>
-                      {isLt ? '5% LTCG' : `7.5% (${LTCG_THRESHOLD_DAYS - held + 1}d)`}
+                      {isLt ? LONG_RATE : `${SHORT_RATE} (${LTCG_THRESHOLD_DAYS - held + 1}d left)`}
                     </span>
                     {!readOnlyFamilyMode && (
                       <button
@@ -322,12 +335,12 @@ export function ScripDrawer({
           </div>
         ) : (
           <p style={{ margin: '0 0 10px', fontSize: '0.75rem', color: 'var(--text-dim)' }}>
-            No purchase dates recorded yet. Add a lot below to track exact 5% vs 7.5% CGT countdowns.
+            No purchase dates recorded yet. Add a lot below to see when each one reaches the {LONG_RATE} rate.
           </p>
         )}
 
         {!readOnlyFamilyMode && (
-          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr 0.8fr auto', gap: 6 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 0.8fr) auto', gap: 6 }}>
             <input
               type="date"
               className="ms-input"

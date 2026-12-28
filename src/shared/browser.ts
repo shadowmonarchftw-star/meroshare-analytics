@@ -86,6 +86,21 @@ export async function storageRemove(keys: string | string[]): Promise<void> {
   });
 }
 
+/** Calls back when stored data changes, e.g. a sync in another tab or a background price refresh. */
+export function onStorageChanged(callback: () => void): () => void {
+  if (!ext?.storage?.onChanged) return () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const listener = () => {
+    clearTimeout(timer);
+    timer = setTimeout(callback, 250); // one sync writes many keys
+  };
+  ext.storage.onChanged.addListener(listener);
+  return () => {
+    clearTimeout(timer);
+    if (isExtensionContextValid()) ext.storage.onChanged.removeListener(listener);
+  };
+}
+
 export async function sendRuntimeMessage<T = unknown>(
   message: Record<string, unknown>,
   timeoutMs = 15000

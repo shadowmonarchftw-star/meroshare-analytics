@@ -18,8 +18,8 @@ Mero Share Integrated Stock Tracker ("the Extension") operates with a **Zero-Ser
 The Extension does **not** load remote fonts, remote icon packs, tracking pixels, ads, or analytics SDKs. Network requests are strictly limited to:
 
 1. **Mero Share Official Backend** (`https://webbackend.cdsc.com.np/api/*`): Used during Sync to read your portfolio, purchase source/WACC, and ASBA/IPO reports using your active Mero Share session. The background proxy strictly enforces both the sender origin (`meroshare.cdsc.com.np`) and the `webbackend.cdsc.com.np/api/` URL allowlist.
-2. **Optional Public Market LTP Mirrors** (`fix-previous-ltp.vercel.app`, `fixes.netlify.app`, `fixes-5elg.onrender.com`): Public read-only Last Traded Price (LTP) JSON feeds, requested via `optional_host_permissions`. No portfolio holdings or BOIDs are sent to these hosts.
-3. **Optional Public Corporate Action Pages** (`www.sharesansar.com`): Public read-only dividend and right-share tables, requested via `optional_host_permissions`. No personal data is sent.
+2. **Public Previous-Close Mirrors** (`fix-previous-ltp.vercel.app`, `fixes-5elg.onrender.com`): Public read-only JSON feeds of previous closing prices, contacted only when ShareSansar's price page is unavailable. No portfolio holdings or BOIDs are sent to these hosts.
+3. **Public ShareSansar Pages** (`www.sharesansar.com`): Public read-only live price, dividend and right-share tables. The full public tables are downloaded, so the request does not reveal which scrips you hold. No personal data is sent.
 4. **User-Initiated External Links** (`nepsense.com`, `nepalstock.com.np`, `sharesansar.com`, `nepsealpha.com`, `chukul.com`, and your configured `tmsXX.nepsetms.com.np` broker portal): Only opened in a new tab when you explicitly click them.
 
 ## 3. Permissions Explained
@@ -30,8 +30,8 @@ The Extension does **not** load remote fonts, remote icon packs, tracking pixels
 | `alarms` | Market-hours-aware background price/alert checks and daily net-worth snapshots |
 | `notifications` | Local desktop notifications for price targets, ±10% circuits, and corporate actions |
 | `sidePanel` (Chrome) / `sidebar_action` (Firefox) | Optional side-panel view of your offline dashboard |
-| `host_permissions` (`meroshare.cdsc.com.np`, `webbackend.cdsc.com.np`) | Inject the Shadow DOM analytics dashboard and sync Mero Share data |
-| `optional_host_permissions` (LTP mirrors & ShareSansar) | Opt-in access to live LTP quotes and public corporate action tables |
+| `host_permissions` for `meroshare.cdsc.com.np`, `webbackend.cdsc.com.np` | Inject the Shadow DOM analytics dashboard and sync Mero Share data |
+| `host_permissions` for `www.sharesansar.com` and the previous-close mirrors | Download public prices and corporate action tables. Granted at install |
 
 ## 4. Data Control & Deletion
 - Uninstall the extension to delete all locally stored extension data immediately.

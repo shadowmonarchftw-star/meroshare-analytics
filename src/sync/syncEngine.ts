@@ -5,6 +5,7 @@ import {
   loadGlobalState,
   migrateLegacyPageLocalStorage,
   saveAccountFields,
+  setActiveUserKey,
   upsertProfile,
 } from '../storage/repository';
 import {
@@ -13,6 +14,7 @@ import {
   fetchPortfolioViaApi,
   fetchWaccAndLotsViaApi,
   getMeroShareAuthToken,
+  mergeSyncedLots,
 } from './meroshareApi';
 import { detectBoidFromDomOrSession, syncViaDomFallback } from './domScraper';
 
@@ -53,8 +55,13 @@ export async function runSmartSync(options?: {
     const global = await loadGlobalState();
 
     const ownDetail = await fetchOwnDetail();
-    const userKey =
-      ownDetail?.boid || detectBoidFromDomOrSession() || global.activeUserKey || 'default';
+    const detectedBoid = ownDetail?.boid || detectBoidFromDomOrSession();
+    const realProfiles = Object.keys(global.profiles).filter((k) => k !== 'default');
+    if (!detectedBoid && realProfiles.length > 1) {
+      // Guessing here could overwrite one family member's portfolio with another's
+      throw new Error('Could not tell which account is logged in, so nothing was saved. Try again.');
+    }
+    const userKey = detectedBoid || global.activeUserKey || 'default';
     const clientCode = ownDetail?.clientCode;
 
     await upsertProfile({
@@ -63,6 +70,7 @@ export async function runSmartSync(options?: {
       dpName: ownDetail?.dpName,
       lastSyncedAt: new Date().toISOString(),
     });
+    await setActiveUserKey(userKey);
     await migrateLegacyPageLocalStorage(userKey);
 
     sendRuntimeMessage({ type: 'REFRESH_MARKET_DATA', force: true }).catch(() => {});
@@ -156,14 +164,9 @@ export async function runSmartSync(options?: {
         ...h,
         cost,
         investment,
-        gainLoss: h.value - investment,
+        gainLoss: cost > 0 ? h.value - investment : 0,
       };
     });
-
-    const existingLotMap = new Map(existingAccount.lots.map((l) => [l.id, l]));
-    for (const lot of lots) {
-      existingLotMap.set(lot.id, lot);
-    }
 
     const nextVedic = ownDetail?.dob
       ? { ...existingAccount.vedicProfile, dob: existingAccount.vedicProfile.dob || ownDetail.dob }
@@ -172,7 +175,7 @@ export async function runSmartSync(options?: {
     await saveAccountFields(userKey, {
       portfolio: processedPortfolio,
       waccData: mergedWacc,
-      lots: Array.from(existingLotMap.values()),
+      lots: mergeSyncedLots(existingAccount.lots, lots),
       ipoApplications:
         ipoApplications.length > 0 ? ipoApplications : existingAccount.ipoApplications,
       openIssues: openIssues.length > 0 ? openIssues : existingAccount.openIssues,

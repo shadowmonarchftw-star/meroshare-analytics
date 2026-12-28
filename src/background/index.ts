@@ -1,8 +1,9 @@
 import { ext, getAppVersion, storageSet } from '../shared/browser';
 import { ALLOWED_MEROSHARE_API_PREFIX } from '../shared/constants';
-import { getKathmanduDateParts, getRecommendedLtpTtlMs } from '../shared/marketHours';
-import { extractQuoteNumbers, lookupMarketQuote } from '../finance/analytics';
-import { fetchResilientMarketData } from '../data/marketData';
+import { getKathmanduDateParts, isMarketCacheStale } from '../shared/marketHours';
+import { extractQuoteNumbers, lookupMarketQuote, valuePortfolio } from '../finance/analytics';
+import { computeDaysToDate } from '../finance/corporateMath';
+import { fetchResilientMarketData, shouldReplaceMarketCache } from '../data/marketData';
 import { fetchAllCorporateActions } from '../data/corporateScraper';
 import {
   ensureInstallDefaults,
@@ -57,27 +58,13 @@ async function updateToolbarBadge(): Promise<void> {
     return;
   }
 
-  const marketMap = global.marketCache?.data ?? {};
-  let prevTotal = 0;
-  let dayPL = 0;
-
-  for (const h of active.portfolio) {
-    const q = lookupMarketQuote(marketMap, h.symbol);
-    const { price, prevClose } = extractQuoteNumbers(q);
-    const liveLtp = price > 0 ? price : h.ltp;
-    const livePrev = prevClose > 0 ? prevClose : h.prevClose || liveLtp;
-    if (liveLtp > 0 && livePrev > 0) {
-      prevTotal += livePrev * h.units;
-      dayPL += (liveLtp - livePrev) * h.units;
-    }
-  }
-
-  if (prevTotal <= 0) {
+  const { dayPL, prevValue } = valuePortfolio(active.portfolio, global.marketCache?.data ?? {});
+  if (prevValue <= 0) {
     ext.action.setBadgeText({ text: '' });
     return;
   }
 
-  const pct = (dayPL / prevTotal) * 100;
+  const pct = (dayPL / prevValue) * 100;
   const sign = pct > 0 ? '+' : '';
   const text = Math.abs(pct) >= 10 ? `${sign}${pct.toFixed(0)}%` : `${sign}${pct.toFixed(1)}%`;
 
@@ -143,17 +130,15 @@ async function evaluateAllAccountAlerts(marketMap: Record<string, MarketQuote>):
 
 async function refreshMarketData(force = false): Promise<{ updated: boolean; source?: string }> {
   const global = await loadGlobalState();
-  const ttlMs = getRecommendedLtpTtlMs(new Date(), global.settings.customHolidays);
-
-  if (!force && global.marketCache?.fetchedAt) {
-    const age = Date.now() - new Date(global.marketCache.fetchedAt).getTime();
-    if (age < ttlMs) {
-      return { updated: false, source: global.marketCache.source };
-    }
+  if (
+    !force &&
+    !isMarketCacheStale(global.marketCache?.fetchedAt, new Date(), global.settings.customHolidays)
+  ) {
+    return { updated: false, source: global.marketCache?.source };
   }
 
   const res = await fetchResilientMarketData();
-  if (!res) return { updated: false };
+  if (!res || !shouldReplaceMarketCache(global.marketCache, res.cache)) return { updated: false };
 
   const mergedDirectory = { ...global.scripDirectory, ...res.directoryUpdates };
   await storageSet({
@@ -176,24 +161,15 @@ async function takeAllAccountSnapshots(): Promise<void> {
   for (const acc of accounts) {
     if (!acc.portfolio || acc.portfolio.length === 0) continue;
 
-    let totalValue = 0;
-    let totalInvestment = 0;
-    for (const h of acc.portfolio) {
-      const q = lookupMarketQuote(marketMap, h.symbol);
-      const { price } = extractQuoteNumbers(q);
-      const liveLtp = price > 0 ? price : h.ltp;
-      totalValue += liveLtp > 0 ? liveLtp * h.units : h.value;
-      totalInvestment += h.investment || h.cost * h.units;
-    }
-
-    if (totalValue <= 0) continue;
+    const { value, investment, unrealizedPL } = valuePortfolio(acc.portfolio, marketMap);
+    if (value <= 0) continue;
 
     const history = [...acc.netWorthHistory];
     const point = {
       date: today,
-      value: Math.round(totalValue),
-      investment: Math.round(totalInvestment),
-      unrealizedPL: Math.round(totalValue - totalInvestment),
+      value: Math.round(value),
+      investment: Math.round(investment),
+      unrealizedPL: Math.round(unrealizedPL),
       nepseIndex,
     };
 
@@ -224,6 +200,7 @@ async function notifyCorporateActionsForAllAccounts(actions: CorporateAction[]):
     for (const action of actions) {
       if (!heldSymbols.has(action.symbol.toUpperCase())) continue;
       if (seen.has(action.id)) continue;
+      if ((computeDaysToDate(action.bookClosure) ?? 0) < 0) continue; // book already closed
 
       seen.add(action.id);
       updatedAny = true;
@@ -329,13 +306,15 @@ ext.runtime.onInstalled.addListener((details) => {
   console.log(`[MS Background] Installed/Updated (${details.reason}) v${getAppVersion()}`);
   ensureInstallDefaults(details.reason)
     .then(() => ensureAlarmsRegistered())
-    .then(() => refreshMarketData(false))
-    .then(() => refreshCorporateActions(false))
+    // Forced on update: earlier versions cached previous closes as if they were live prices
+    .then(() => refreshMarketData(true))
+    .then(() => refreshCorporateActions(true))
     .catch((err) => console.warn('[MS Background] Init warning:', err));
 });
 
 ext.runtime.onStartup?.addListener(() => {
   ensureAlarmsRegistered()
+    .then(() => refreshMarketData(false))
     .then(() => updateToolbarBadge())
     .catch(() => {});
 });

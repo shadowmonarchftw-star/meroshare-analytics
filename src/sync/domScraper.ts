@@ -1,4 +1,5 @@
 import { resolveSector } from '../shared/constants';
+import { getKathmanduDateParts } from '../shared/marketHours';
 import type { Holding } from '../shared/types';
 
 function sleep(ms: number): Promise<void> {
@@ -49,6 +50,7 @@ export function scrapePortfolioTableFromDom(
   if (!table) return [];
   const rows = table.querySelectorAll('tbody tr');
   const out: Holding[] = [];
+  const ltpDate = getKathmanduDateParts().dateStr;
 
   rows.forEach((row) => {
     const cells = row.querySelectorAll('td');
@@ -73,6 +75,7 @@ export function scrapePortfolioTableFromDom(
       investment: 0,
       gainLoss: 0,
       sector: resolveSector(symbol, [], scripDirectory),
+      ltpDate,
     });
   });
 

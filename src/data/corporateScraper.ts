@@ -1,125 +1,140 @@
-import { SHARESANSAR_URLS } from '../shared/constants';
+import { SHARESANSAR_BASE_URL } from '../shared/constants';
+import { getKathmanduDateParts } from '../shared/marketHours';
 import type { CorporateAction } from '../shared/types';
+import { stripTags } from './html';
 
-function decodeEntities(str: string): string {
-  return str
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+/** ShareSansar returns an empty table when asked for more than this. */
+const PAGE_SIZE = 50;
+const MAX_PAGES = 8;
+/** Keep a dividend visible for a while after book closure, since payout follows weeks later. */
+const KEEP_AFTER_BOOK_CLOSURE_DAYS = 60;
+
+type Row = Record<string, unknown>;
+
+const text = (raw: unknown): string => (typeof raw === 'string' ? stripTags(raw) : '');
+/** Dates arrive as "2026-01-05 [Closed]", "" or null. */
+const isoDate = (raw: unknown): string | undefined => text(raw).match(/\d{4}-\d{2}-\d{2}/)?.[0];
+const amount = (raw: unknown): number => {
+  const n = parseFloat(text(String(raw ?? '')).replace(/,/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+// Covers promoter (ACLBSLP), fund (NIBSF2) and debenture (GBIMEBD86) symbols
+const isSymbol = (s: string): boolean => /^[A-Z][A-Z0-9]{1,14}$/.test(s);
+
+function shiftDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-function stripTags(html: string): string {
-  return decodeEntities(html.replace(/<[^>]*>/g, ' '));
-}
-
-function parsePercent(raw: string): number {
-  const cleaned = raw.replace(/[%,\s]/g, '');
-  if (!cleaned || cleaned === '-' || cleaned.toLowerCase() === 'n/a') return 0;
-  const num = parseFloat(cleaned);
-  return Number.isFinite(num) && num > 0 ? num : 0;
-}
-
-function isValidNepseSymbol(symbol: string): boolean {
-  // Supports ordinary equities, 7-8 char microfinance/promoter symbols (ACLBSLP, NICLBSL),
-  // mutual funds (NIBSF2), and debentures (GBIMEBD86, NICAD8283)
-  return /^[A-Z][A-Z0-9]{1,14}$/.test(symbol);
-}
-
-/**
- * Pure parser function for ShareSansar HTML pages (unit-testable with fixtures,
- * safe in MV3 service workers where DOMParser is unavailable).
- */
-export function parseShareSansarHtml(
-  html: string,
-  pageType: 'dividend' | 'upcoming_right' | 'existing_right'
-): CorporateAction[] {
-  const results: CorporateAction[] = [];
-  const rows = html.match(/<tr[^>]*>([\s\S]*?)<\/tr>/gi) || [];
+export function parseDividendRows(rows: Row[], today: string): CorporateAction[] {
+  const oldestClosure = shiftDays(today, -KEEP_AFTER_BOOK_CLOSURE_DAYS);
+  const oldestAnnouncement = shiftDays(today, -365);
+  const out: CorporateAction[] = [];
 
   for (const row of rows) {
-    const cols = row.match(/<td[^>]*>([\s\S]*?)<\/td>/gi) || [];
-    if (cols.length < 5) continue;
+    const symbol = text(row.symbol).toUpperCase();
+    const bonusPct = amount(row.bonus_share);
+    const cashPct = amount(row.cash_dividend);
+    if (!isSymbol(symbol) || (bonusPct <= 0 && cashPct <= 0)) continue;
 
-    const cleanCols = cols.map(stripTags);
-    const symbol = cleanCols[1]?.toUpperCase() || '';
-    if (!isValidNepseSymbol(symbol)) continue;
-
-    if (pageType === 'dividend') {
-      // Expected columns: S.N., Symbol, Company, Bonus%, Cash%, Total%, BookClosure, ...
-      const companyName = cleanCols[2] || undefined;
-      const bonusPct = parsePercent(cleanCols[3] || '');
-      const cashPct = parsePercent(cleanCols[4] || '');
-      const totalPct = parsePercent(cleanCols[5] || '') || bonusPct + cashPct;
-      const bookClosure = cleanCols[6] && cleanCols[6] !== '-' ? cleanCols[6] : undefined;
-      const fiscalYear = cleanCols[7] && /\d{2,4}\/\d{2,4}/.test(cleanCols[7]) ? cleanCols[7] : undefined;
-
-      if (bonusPct <= 0 && cashPct <= 0) continue;
-
-      const id = `div_${symbol}_${bonusPct}_${cashPct}_${bookClosure || fiscalYear || 'na'}`;
-      results.push({
-        id,
-        symbol,
-        companyName,
-        type: 'Dividend',
-        bonusPct,
-        cashPct,
-        totalPct,
-        bookClosure,
-        fiscalYear,
-        source: 'ShareSansar',
-      });
-    } else {
-      // Right share table: S.N., Symbol, Company, Ratio, Units, Price, Open/Close/Status
-      const companyName = cleanCols[2] || undefined;
-      const ratio = cleanCols[3] || '';
-      const status = cleanCols[cleanCols.length - 1] || (pageType === 'upcoming_right' ? 'Upcoming' : 'Open');
-      // Try to extract any YYYY-MM-DD date in columns as bookClosure
-      const dateCol = cleanCols.find((c) => /\d{4}-\d{2}-\d{2}/.test(c));
-
-      const id = `right_${symbol}_${ratio}_${pageType}`;
-      results.push({
-        id,
-        symbol,
-        companyName,
-        type: 'Right Share',
-        ratio: ratio || 'TBA',
-        status,
-        bookClosure: dateCol,
-        source: 'ShareSansar',
-      });
+    const bookClosure = isoDate(row.bookclose_date);
+    const announced = isoDate(row.announcement_date);
+    if (bookClosure ? bookClosure < oldestClosure : announced && announced < oldestAnnouncement) {
+      continue;
     }
-  }
 
-  return results;
+    const fiscalYear = text(row.year) || undefined;
+    out.push({
+      id: `div_${symbol}_${bonusPct}_${cashPct}_${bookClosure || fiscalYear || 'na'}`,
+      symbol,
+      companyName: text(row.companyname) || undefined,
+      type: 'Dividend',
+      bonusPct,
+      cashPct,
+      totalPct: amount(row.total_dividend) || bonusPct + cashPct,
+      bookClosure,
+      fiscalYear,
+      source: 'ShareSansar',
+    });
+  }
+  return out;
 }
 
-export async function fetchAllCorporateActions(): Promise<CorporateAction[]> {
-  const deduped = new Map<string, CorporateAction>();
+const RIGHT_STATUS: Record<string, string> = { '0': 'Open', '-1': 'Coming soon', '-2': 'Announced' };
 
-  for (const item of SHARESANSAR_URLS) {
+export function parseRightShareRows(rows: Row[], page: 'existing' | 'upcoming'): CorporateAction[] {
+  const out: CorporateAction[] = [];
+  for (const row of rows) {
+    const company = (row.company ?? {}) as Row;
+    const symbol = text(company.symbol).toUpperCase();
+    if (!isSymbol(symbol)) continue;
+    // The existing-issues table also lists every past issue back to 2022, marked status 1
+    const status = page === 'upcoming' ? 'In pipeline' : RIGHT_STATUS[String(row.status)];
+    if (!status) continue;
+
+    const ratio = text(row.ratio_value) || 'TBA';
+    out.push({
+      id: `right_${symbol}_${ratio}_${page}`,
+      symbol,
+      companyName: text(company.companyname) || undefined,
+      type: 'Right Share',
+      ratio,
+      status,
+      bookClosure: isoDate(row.final_date),
+      issuePrice: amount(row.issue_price) || undefined,
+      source: 'ShareSansar',
+    });
+  }
+  return out;
+}
+
+async function fetchTable(path: string, type: string, maxPages: number): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (let page = 0; page < maxPages; page++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
+    const timer = setTimeout(() => controller.abort(), 12_000);
     try {
-      const resp = await fetch(item.url, { signal: controller.signal, cache: 'no-store' });
-      if (!resp.ok) continue;
-      const html = await resp.text();
-      const parsed = parseShareSansarHtml(html, item.type);
-      for (const action of parsed) {
-        if (!deduped.has(action.id)) {
-          deduped.set(action.id, action);
-        }
-      }
+      const query = new URLSearchParams({
+        draw: '1',
+        start: String(page * PAGE_SIZE),
+        length: String(PAGE_SIZE),
+        type,
+      });
+      const resp = await fetch(`${SHARESANSAR_BASE_URL}/${path}?${query}`, {
+        signal: controller.signal,
+        cache: 'no-store',
+        // Without this header the site answers with the HTML shell, which has no rows
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      if (!resp.ok) break;
+      const json = (await resp.json()) as { data?: Row[]; recordsTotal?: number };
+      const batch = Array.isArray(json.data) ? json.data : [];
+      rows.push(...batch);
+      if (batch.length < PAGE_SIZE || rows.length >= Number(json.recordsTotal ?? 0)) break;
     } catch {
-      // Continue with remaining sources
+      break;
     } finally {
       clearTimeout(timer);
     }
   }
+  return rows;
+}
 
-  return Array.from(deduped.values());
+export async function fetchAllCorporateActions(now = new Date()): Promise<CorporateAction[]> {
+  const today = getKathmanduDateParts(now).dateStr;
+  const dividends = await fetchTable('proposed-dividend', 'LATEST', MAX_PAGES);
+  // Newest first, so active issues are always on the first page
+  const existing = await fetchTable('existing-issues', '3', 1);
+  const upcoming = await fetchTable('upcoming-issue', '3', 2);
+
+  const active = parseRightShareRows(existing, 'existing');
+  const activeSymbols = new Set(active.map((a) => a.symbol));
+  const pipeline = parseRightShareRows(upcoming, 'upcoming').filter(
+    (a) => !activeSymbols.has(a.symbol)
+  );
+
+  const byId = new Map<string, CorporateAction>();
+  for (const action of [...parseDividendRows(dividends, today), ...active, ...pipeline]) {
+    if (!byId.has(action.id)) byId.set(action.id, action);
+  }
+  return Array.from(byId.values());
 }

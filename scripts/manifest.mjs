@@ -5,7 +5,6 @@ export const ALL_HOST_PERMISSIONS = [
   'https://meroshare.cdsc.com.np/*',
   'https://webbackend.cdsc.com.np/*',
   'https://fix-previous-ltp.vercel.app/*',
-  'https://fixes.netlify.app/*',
   'https://fixes-5elg.onrender.com/*',
   'https://www.sharesansar.com/*',
 ];

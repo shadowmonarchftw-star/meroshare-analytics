@@ -98,11 +98,17 @@ describe('Smart insights, breadth, health grades, stress test & session countdow
     expect(sectorShock.shockedValue).toBeCloseTo(105_000 + 19_000 * 0.8, 1);
   });
 
+  it('matches the header walk-away figure when no shock is applied', () => {
+    const none = computeMarketStressTest(sampleMetrics, 0, {}, 500_000, 'individual_short');
+    expect(none.shockedWalkAway).toBeCloseTo(sampleMetrics.totalNetWalkAwayValue, 6);
+    expect(none.shockedPL).toBeCloseTo(sampleMetrics.totalPL, 6);
+  });
+
   it('returns readable NEPSE countdown labels', () => {
-    const open = getNepseMarketStatus(new Date('2026-12-27T06:00:00Z')); // Sun 11:45 NST
+    const open = getNepseMarketStatus(new Date('2026-12-28T06:00:00Z')); // Mon 11:45 NST
     expect(open.countdownLabel).toContain('Closes in');
 
     const sat = getNepseMarketStatus(new Date('2026-12-26T06:00:00Z')); // Sat
-    expect(sat.countdownLabel).toBe('Opens Sun 11:00 NST');
+    expect(sat.countdownLabel).toBe('Opens Mon 11:00 NST');
   });
 });

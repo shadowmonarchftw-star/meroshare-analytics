@@ -1,5 +1,6 @@
 import { sendRuntimeMessage } from '../shared/browser';
 import { ALLOWED_MEROSHARE_API_PREFIX, resolveSector } from '../shared/constants';
+import { getKathmanduDateParts } from '../shared/marketHours';
 import type { Holding, IpoApplication, OpenIssue, PurchaseLot } from '../shared/types';
 
 export function getMeroShareAuthToken(): string | null {
@@ -130,7 +131,7 @@ export async function fetchPortfolioViaApi(
   clientCode?: string,
   scripDirectory?: Record<string, { sector: string }>
 ): Promise<Holding[]> {
-  const results: Holding[] = [];
+  const ltpDate = getKathmanduDateParts().dateStr;
   const candidateCodes = Array.from(
     new Set([clientCode, boid.slice(0, 8), boid].filter((c): c is string => Boolean(c)))
   );
@@ -138,7 +139,8 @@ export async function fetchPortfolioViaApi(
   for (const code of candidateCodes) {
     let page = 1;
     const size = 200;
-    results.length = 0;
+    // Per attempt, so a failure on page 2 can never save page 1 as if it were the whole portfolio
+    const results: Holding[] = [];
 
     try {
       while (page <= 20) {
@@ -185,6 +187,7 @@ export async function fetchPortfolioViaApi(
             investment: 0,
             gainLoss: 0,
             sector,
+            ltpDate,
           });
         }
 
@@ -198,7 +201,16 @@ export async function fetchPortfolioViaApi(
     }
   }
 
-  return results;
+  return [];
+}
+
+/**
+ * Combines stored lots with a fresh sync. Synced lots for a scrip replace its earlier synced lots,
+ * so a changed WACC no longer duplicates them; lots typed in by hand are always kept.
+ */
+export function mergeSyncedLots(existing: PurchaseLot[], synced: PurchaseLot[]): PurchaseLot[] {
+  const refreshed = new Set(synced.map((l) => l.symbol));
+  return [...existing.filter((l) => l.source === 'Manual' || !refreshed.has(l.symbol)), ...synced];
 }
 
 export async function fetchWaccAndLotsViaApi(
@@ -210,6 +222,7 @@ export async function fetchWaccAndLotsViaApi(
 }> {
   const waccMap: Record<string, number> = {};
   const lots: PurchaseLot[] = [];
+  const lotOccurrences = new Map<string, number>();
   const code = clientCode || boid.slice(0, 8);
 
   // Try MeroShare's primary WACC summary endpoint first, then myPurchase fallback
@@ -240,6 +253,8 @@ export async function fetchWaccAndLotsViaApi(
   for (const ep of endpoints) {
     let page = 1;
     const size = 200;
+    lots.length = 0;
+    lotOccurrences.clear();
     try {
       while (page <= 25) {
         const res = await callMeroShareApi<Record<string, unknown>>(ep.path, {
@@ -267,12 +282,17 @@ export async function fetchWaccAndLotsViaApi(
             item.transactionDate ?? item.purchaseDate ?? item.createdDate ?? ''
           ).slice(0, 10);
           if (sym && qty > 0 && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+            // Two identical buys on one day are two lots. The rate is left out of the ID because
+            // Mero Share reports the current WACC here, which changes with every later buy.
+            const base = `${sym}_${rawDate}_${qty}`;
+            const nth = (lotOccurrences.get(base) ?? 0) + 1;
+            lotOccurrences.set(base, nth);
             lots.push({
-              id: `${sym}_${rawDate}_${qty}_${rate}`,
+              id: nth === 1 ? base : `${base}_${nth}`,
               symbol: sym,
               purchaseDate: rawDate,
               units: qty,
-              rate: rate || 100,
+              rate, // 0 when Mero Share has no WACC for it
               source: 'Secondary',
             });
           }
@@ -284,7 +304,8 @@ export async function fetchWaccAndLotsViaApi(
 
       if (Object.keys(waccMap).length > 0) break;
     } catch {
-      // Try next endpoint
+      // Half a lot list would replace complete stored lots, so drop it and try the next endpoint
+      lots.length = 0;
     }
   }
 

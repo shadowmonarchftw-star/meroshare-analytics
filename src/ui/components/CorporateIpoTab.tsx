@@ -5,7 +5,7 @@ import type {
   NumberFormatMode,
   OpenIssue,
 } from '../../shared/types';
-import { projectCorporateAction } from '../../finance/corporateMath';
+import { projectCorporateAction, type CorporateProjection } from '../../finance/corporateMath';
 import { formatCurrency, formatNumber } from '../../shared/format';
 
 interface Props {
@@ -18,6 +18,11 @@ interface Props {
   readOnlyFamilyMode: boolean;
   onApplyPendingBonus: (symbol: string, bonusUnits: number) => void;
   onRefreshCorporate: () => void;
+}
+
+function closureOrder(p: CorporateProjection): number {
+  if (p.daysToBookClosure === null) return 10_000;
+  return p.bookClosurePassed ? 20_000 - p.daysToBookClosure : p.daysToBookClosure;
 }
 
 export function CorporateIpoTab({
@@ -38,10 +43,13 @@ export function CorporateIpoTab({
     .map((a) => {
       const h = holdingBySym.get(a.symbol.toUpperCase())!;
       return projectCorporateAction(a, h.units, h.liveLtp);
-    });
+    })
+    // Nearest closure first, then undated ones, then closures that already passed
+    .sort((a, b) => closureOrder(a) - closureOrder(b));
+  const upcoming = myProjections.filter((p) => !p.bookClosurePassed);
 
-  const totalExpectedNetCash = myProjections.reduce((s, p) => s + p.expectedNetCash, 0);
-  const totalExpectedBonusUnits = myProjections.reduce((s, p) => s + p.expectedBonusUnits, 0);
+  const totalExpectedNetCash = upcoming.reduce((s, p) => s + p.expectedNetCash, 0);
+  const totalExpectedBonusUnits = upcoming.reduce((s, p) => s + p.expectedBonusUnits, 0);
 
   // IPO / ASBA analytics
   const completedApps = ipoApplications.filter(
@@ -78,8 +86,8 @@ export function CorporateIpoTab({
 
         {myProjections.length === 0 ? (
           <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-dim)' }}>
-            No proposed dividends or right shares currently matched to your holdings. Enable optional
-            ShareSansar host access in Settings if you haven't yet.
+            No proposed dividends or right shares for the scrips you hold. The ShareSansar list is
+            checked every six hours.
           </p>
         ) : (
           <div className="ms-grid two" style={{ marginBottom: 0 }}>
@@ -123,7 +131,7 @@ export function CorporateIpoTab({
                       <strong className="ms-pos">
                         {formatCurrency(p.expectedNetCash, numberFormat, { hidden: hiddenNumbers })}
                       </strong>{' '}
-                      net cash (after 5% tax)
+                      net cash (after 5% tax on cash and bonus)
                     </div>
                     {p.postAdjustmentPrice && (
                       <div style={{ color: 'var(--text-dim)' }}>

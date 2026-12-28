@@ -1,8 +1,8 @@
 import type { CorporateAction } from '../shared/types';
+import { getParValue } from '../shared/constants';
 import { getKathmanduDateParts } from '../shared/marketHours';
 
 export const DIVIDEND_TAX_RATE = 0.05; // 5% dividend withholding tax in Nepal
-export const PAR_VALUE_NEPSE = 100; // Standard NEPSE equity par value Rs. 100
 
 export interface CorporateProjection {
   action: CorporateAction;
@@ -64,18 +64,27 @@ export function projectCorporateAction(
   const safeUnits = Math.max(0, heldUnits);
   const bonusPct = action.bonusPct ?? 0;
   const cashPct = action.cashPct ?? 0;
+  const parValue = getParValue(action.symbol);
 
   const expectedBonusUnits =
     action.type === 'Dividend' && bonusPct > 0 ? Math.floor((safeUnits * bonusPct) / 100) : 0;
   const expectedGrossCash =
     action.type === 'Dividend' && cashPct > 0
-      ? (safeUnits * PAR_VALUE_NEPSE * cashPct) / 100
+      ? (safeUnits * parValue * cashPct) / 100
       : 0;
-  const expectedNetCash = expectedGrossCash * (1 - DIVIDEND_TAX_RATE);
+  // Tax is due on the bonus at par as well, and it is taken out of the cash part. Companies often
+  // declare a small cash % that covers only this tax, leaving nothing to be paid out.
+  const bonusAtPar =
+    action.type === 'Dividend' ? (safeUnits * parValue * Math.max(0, bonusPct)) / 100 : 0;
+  const expectedNetCash = Math.max(
+    0,
+    expectedGrossCash - (expectedGrossCash + bonusAtPar) * DIVIDEND_TAX_RATE
+  );
 
   const rightRatio = action.type === 'Right Share' ? parseRightRatio(action.ratio) : 0;
   const expectedRightUnits = rightRatio > 0 ? Math.floor(safeUnits * rightRatio) : 0;
-  const expectedRightCost = expectedRightUnits * PAR_VALUE_NEPSE;
+  const rightPrice = action.issuePrice ?? parValue;
+  const expectedRightCost = expectedRightUnits * rightPrice;
 
   const daysToBookClosure = computeDaysToDate(action.bookClosure, now);
   const bookClosurePassed = daysToBookClosure !== null && daysToBookClosure < 0;
@@ -86,7 +95,7 @@ export function projectCorporateAction(
       postAdjustmentPrice = Math.round((currentLtp / (1 + bonusPct / 100)) * 100) / 100;
     } else if (action.type === 'Right Share' && rightRatio > 0) {
       postAdjustmentPrice =
-        Math.round(((currentLtp + rightRatio * PAR_VALUE_NEPSE) / (1 + rightRatio)) * 100) / 100;
+        Math.round(((currentLtp + rightRatio * rightPrice) / (1 + rightRatio)) * 100) / 100;
     }
   }
 

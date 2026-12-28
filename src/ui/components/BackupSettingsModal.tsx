@@ -6,6 +6,7 @@ import type {
   UserSettings,
 } from '../../shared/types';
 import { OPTIONAL_DATA_ORIGINS } from '../../shared/constants';
+import { getKathmanduDateParts } from '../../shared/marketHours';
 import { requestHostPermissions } from '../../shared/browser';
 import { CGT_LABELS } from '../../finance/nepseFees';
 import {
@@ -44,6 +45,7 @@ export function BackupSettingsModal({
   const [brokerInput, setBrokerInput] = useState(
     settings.brokerNumber ? String(settings.brokerNumber) : ''
   );
+  const [holidayInput, setHolidayInput] = useState(settings.customHolidays.join(', '));
   const [backupPass, setBackupPass] = useState('');
   const [restorePass, setRestorePass] = useState('');
   const [labelDrafts, setLabelDrafts] = useState<Record<string, string>>(() =>
@@ -67,7 +69,7 @@ export function BackupSettingsModal({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const date = new Date().toISOString().slice(0, 10);
+      const date = getKathmanduDateParts().dateStr;
       a.download = encrypted
         ? `MS_Encrypted_Backup_${date}.json`
         : `MS_Backup_v2_${date}.json`;
@@ -130,8 +132,8 @@ export function BackupSettingsModal({
           <strong>Live Market LTP & ShareSansar Corporate Actions</strong>
           <div style={{ fontSize: '0.75rem', color: 'var(--text-dim)', marginTop: 2 }}>
             {hasOptionalPermissions
-              ? 'Granted — live LTP mirrors and ShareSansar dividend/rights feeds are active.'
-              : 'Optional permission not granted yet. Grant once to enable live LTP updates & corporate action alerts.'}
+              ? 'On. Prices, dividends and right shares come from ShareSansar.'
+              : 'Site access is off. Allow it once to get live prices and dividend alerts.'}
           </div>
         </div>
         {!hasOptionalPermissions && (
@@ -224,6 +226,37 @@ export function BackupSettingsModal({
               })
             }
           />
+        </div>
+      </div>
+
+      <div className="ms-field">
+        <label>NEPSE Holidays (YYYY-MM-DD, separated by commas)</label>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <input
+            className="ms-input ms-num"
+            style={{ flex: 1 }}
+            placeholder="e.g. 2027-01-11, 2027-02-19"
+            value={holidayInput}
+            onInput={(e) => setHolidayInput((e.target as HTMLInputElement).value)}
+          />
+          <button
+            type="button"
+            className="ms-btn accent"
+            onClick={() => {
+              const entries = holidayInput.split(/[\s,]+/).filter(Boolean);
+              const invalid = entries.filter(
+                (d) => !/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d))
+              );
+              if (invalid.length > 0) {
+                onToast(`Not a valid date: ${invalid.join(', ')}`, 'error');
+                return;
+              }
+              onSaveSettings({ customHolidays: [...new Set(entries)].sort() });
+              onToast('Holidays saved.', 'success');
+            }}
+          >
+            Save
+          </button>
         </div>
       </div>
 

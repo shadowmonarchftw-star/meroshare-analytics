@@ -41,9 +41,9 @@ export function DonutChart({
                 r="39"
                 fill="none"
                 stroke={s.color}
-                strokeWidth={isActive ? 21 : 17}
-                strokeDasharray={dash}
-                strokeDashoffset={-cur}
+                stroke-width={isActive ? 21 : 17}
+                stroke-dasharray={dash}
+                stroke-dashoffset={-cur}
                 pathLength={100}
                 style={{ cursor: 'pointer', transition: 'stroke-width 0.15s' }}
                 onMouseEnter={() => setHovered(s.sector)}

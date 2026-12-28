@@ -11,6 +11,7 @@ import { formatCurrency, formatPercent } from '../../shared/format';
 import { IconBell, IconPlus, IconTrash } from './Icons';
 
 interface Props {
+  initialSymbol?: string;
   alerts: PriceAlert[];
   watchlist: WatchlistItem[];
   marketData: Record<string, MarketQuote>;
@@ -30,6 +31,7 @@ const CONDITION_LABELS: Record<AlertCondition, string> = {
 };
 
 export function AlertsCenter({
+  initialSymbol,
   alerts,
   watchlist,
   marketData,
@@ -39,7 +41,7 @@ export function AlertsCenter({
   onSaveAlerts,
   onSaveWatchlist,
 }: Props) {
-  const [symbol, setSymbol] = useState('');
+  const [symbol, setSymbol] = useState(initialSymbol ?? '');
   const [condition, setCondition] = useState<AlertCondition>('above');
   const [target, setTarget] = useState('');
   const [alertNote, setAlertNote] = useState('');
@@ -210,7 +212,7 @@ export function AlertsCenter({
                       {a.muted && <span className="ms-badge amber">Muted</span>}
                     </div>
                     <div style={{ fontSize: '0.73rem', color: 'var(--text-dim)', marginTop: 3 }} className="ms-num">
-                      {price > 0 ? `Live LTP: Rs. ${price}` : 'LTP pending'}
+                      {price > 0 ? `${q?.closeOnly ? 'Previous close' : 'LTP'}: Rs. ${price}` : 'LTP pending'}
                       {a.note ? ` • ${a.note}` : ''}
                     </div>
                   </div>

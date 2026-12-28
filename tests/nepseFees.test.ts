@@ -3,6 +3,7 @@ import {
   calculateBrokerCommission,
   calculateBuyCost,
   calculateSellProceeds,
+  cgtRatesOn,
   solveTargetSellPrice,
 } from '../src/finance/nepseFees';
 import {
@@ -31,13 +32,13 @@ describe('NEPSE brokerage slabs, fees, and CGT engine', () => {
     expect(buy.totalPayable).toBeCloseTo(50_212.5, 2);
   });
 
-  it('applies 5% long-term, 7.5% short-term, and 10% institutional CGT accurately', () => {
+  it('applies the current CGT rates: 3.75% long-term, 5% short-term, 10% institutional', () => {
     const lt = calculateSellProceeds(100, 800, 500, 'individual_long');
     const st = calculateSellProceeds(100, 800, 500, 'individual_short');
     const inst = calculateSellProceeds(100, 800, 500, 'institutional');
 
-    expect(lt.cgtRate).toBe(0.05);
-    expect(st.cgtRate).toBe(0.075);
+    expect(lt.cgtRate).toBe(0.0375);
+    expect(st.cgtRate).toBe(0.05);
     expect(inst.cgtRate).toBe(0.1);
     expect(lt.netProfit).toBeGreaterThan(st.netProfit);
     expect(st.netProfit).toBeGreaterThan(inst.netProfit);
@@ -46,6 +47,13 @@ describe('NEPSE brokerage slabs, fees, and CGT engine', () => {
     const loss = calculateSellProceeds(100, 400, 500, 'individual_short');
     expect(loss.taxableProfit).toBe(0);
     expect(loss.cgt).toBe(0);
+  });
+
+  it('taxes a sale at the rate in force on its own date', () => {
+    expect(cgtRatesOn('2026-07-16').individual_short).toBe(0.075);
+    expect(cgtRatesOn('2026-07-17').individual_short).toBe(0.1);
+    expect(cgtRatesOn('2026-09-21').individual_long).toBe(0.075);
+    expect(cgtRatesOn('2026-09-22').individual_long).toBe(0.0375);
   });
 
   it('solves exact breakeven and 20% net target sell prices after all fees & CGT', () => {

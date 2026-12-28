@@ -117,6 +117,10 @@
   color: var(--red);
 }
 
+.ms-dim {
+  color: var(--text-dim);
+}
+
 .ms-warn-text {
   color: var(--amber);
 }
@@ -224,6 +228,10 @@
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.ms-sep {
+  color: var(--border-strong);
 }
 
 /* Clean Flat Controls */
@@ -673,8 +681,15 @@
   transition: opacity 0.12s ease;
 }
 
-.ms-table tbody tr:hover .ms-row-actions {
+.ms-table tbody tr:hover .ms-row-actions,
+.ms-row-actions:focus-within {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .ms-row-actions {
+    opacity: 1;
+  }
 }
 
 /* Bar Rows */
@@ -964,6 +979,64 @@
   border-left: 3px solid var(--red);
 }
 
+/* First-run screen */
+.ms-empty {
+  max-width: 520px;
+  margin: 8vh auto;
+  padding: 28px;
+}
+
+.ms-empty h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.ms-empty ol {
+  margin: 14px 0 20px;
+  padding-left: 20px;
+  color: var(--text-muted);
+}
+
+.ms-empty li {
+  margin-bottom: 6px;
+}
+
+.ms-empty p {
+  margin: 14px 0 0;
+  font-size: 0.76rem;
+  color: var(--text-dim);
+}
+
+/* Realized sale and dividend log */
+.ms-tx-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 6px;
+}
+
+.ms-tx-form > * {
+  min-width: 0;
+  width: 100%;
+}
+
+.ms-tx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.76rem;
+}
+
+/* Keyboard focus */
+.ms-root :is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--text-muted);
+  outline-offset: 1px;
+}
+
 /* Popup compact layout */
 .ms-popup {
   width: 360px;
@@ -993,6 +1066,19 @@
   }
   .ms-nav-item {
     height: 36px;
+  }
+  .ms-nav {
+    order: 3;
+    width: 100%;
+    scrollbar-width: none;
+  }
+  .ms-ledger-label {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .ms-sep,
+  .ms-wide-only {
+    display: none;
   }
   .ms-container {
     padding: 20px 16px 0;

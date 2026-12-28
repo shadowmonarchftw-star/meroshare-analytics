@@ -12,6 +12,7 @@ const PANEL_HOST_ID = 'ms-analytics-shadow-host';
 const SUMMARY_BAR_ID = 'ms-portfolio-summary-host';
 
 let dashboardMounted = false;
+let dashboardRoot: HTMLElement | null = null;
 let userDismissedDashboard = false;
 
 function mountDashboardOverlay(): void {
@@ -72,17 +73,15 @@ function mountDashboardOverlay(): void {
     />,
     appContainer
   );
+  dashboardRoot = appContainer;
   dashboardMounted = true;
 }
 
 function unmountDashboardOverlay(): void {
-  const host = document.getElementById(PANEL_HOST_ID);
-  if (host) {
-    if (host.shadowRoot) {
-      render(null, host.shadowRoot);
-    }
-    host.remove();
-  }
+  // Must be the element the app was rendered into, or its listeners and timers keep running
+  if (dashboardRoot) render(null, dashboardRoot);
+  dashboardRoot = null;
+  document.getElementById(PANEL_HOST_ID)?.remove();
   dashboardMounted = false;
 }
 

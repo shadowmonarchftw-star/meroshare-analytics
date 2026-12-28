@@ -1,5 +1,6 @@
-import type { InvestorType, PurchaseLot, TransactionRecord } from '../shared/types';
-import { calculateSellProceeds } from './nepseFees';
+import type { InvestorType, PositionPart, PurchaseLot, TransactionRecord } from '../shared/types';
+import { getKathmanduDateParts } from '../shared/marketHours';
+import { calculateSellProceeds, CGT_RATES, cgtRatesOn } from './nepseFees';
 
 const MS_PER_DAY = 86_400_000;
 export const LTCG_THRESHOLD_DAYS = 365;
@@ -19,17 +20,18 @@ export interface LotTaxClassification {
 export function daysBetween(startDateStr: string, referenceDate = new Date()): number {
   const start = new Date(`${startDateStr}T00:00:00Z`).getTime();
   if (Number.isNaN(start)) return 0;
-  const ref = Date.UTC(
-    referenceDate.getUTCFullYear(),
-    referenceDate.getUTCMonth(),
-    referenceDate.getUTCDate()
-  );
+  const today = getKathmanduDateParts(referenceDate);
+  const ref = Date.UTC(today.year, today.month - 1, today.day);
   return Math.max(0, Math.floor((ref - start) / MS_PER_DAY));
 }
 
 /**
- * Classifies a holding's lots into Long-Term (>365 days -> 5% CGT) vs Short-Term (<=365 days -> 7.5% CGT)
- * and calculates exact tax savings if the nearest short-term lot is held until LTCG eligibility.
+ * Splits a holding's lots into long-term (>365 days) and short-term, and works out the tax saved
+ * by holding the nearest short-term lot until it turns long-term.
+ *
+ * Shares leave a demat account first-in first-out, so when the recorded lots add up to more than the
+ * units still held, the units left are the NEWEST lots. A holding with no WACC has an unknown gain,
+ * so no CGT is estimated for it.
  */
 export function classifyHoldingTaxLots(
   totalUnits: number,
@@ -59,9 +61,8 @@ export function classifyHoldingTaxLots(
   let nearestLtcgUnits = 0;
 
   let remaining = totalUnits;
-  // FIFO lot allocation
-  const sortedLots = [...lots].sort((a, b) => a.purchaseDate.localeCompare(b.purchaseDate));
-  for (const lot of sortedLots) {
+  const newestFirst = [...lots].sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate));
+  for (const lot of newestFirst) {
     if (remaining <= 0) break;
     const take = Math.min(remaining, Math.max(0, lot.units));
     if (take <= 0) continue;
@@ -85,21 +86,22 @@ export function classifyHoldingTaxLots(
   const unclassifiedUnits = Math.max(0, remaining);
   const fullSell = calculateSellProceeds(totalUnits, liveLtp, waccPerUnit, defaultInvestorType);
 
-  let estimatedCgt = fullSell.cgt;
-  if (defaultInvestorType !== 'institutional' && (shortTermUnits > 0 || longTermUnits > 0)) {
-    const unitTaxableGain = fullSell.taxableProfit / totalUnits;
-    const defaultRate = defaultInvestorType === 'individual_long' ? 0.05 : 0.075;
+  const unitTaxableGain = waccPerUnit > 0 ? fullSell.taxableProfit / totalUnits : 0;
+
+  let estimatedCgt = unitTaxableGain * totalUnits * CGT_RATES[defaultInvestorType];
+  if (defaultInvestorType !== 'institutional') {
     estimatedCgt =
-      longTermUnits * unitTaxableGain * 0.05 +
-      shortTermUnits * unitTaxableGain * 0.075 +
-      unclassifiedUnits * unitTaxableGain * defaultRate;
+      unitTaxableGain *
+      (longTermUnits * CGT_RATES.individual_long +
+        shortTermUnits * CGT_RATES.individual_short +
+        unclassifiedUnits * CGT_RATES[defaultInvestorType]);
   }
 
-  // Tax saved by holding the nearest short-term lot past 365 days (2.5% difference on taxable profit)
-  const unitTaxableGain = totalUnits > 0 ? fullSell.taxableProfit / totalUnits : 0;
   const nearestLtcgTaxSavings =
-    defaultInvestorType !== 'institutional' && nearestLtcgUnits > 0 && unitTaxableGain > 0
-      ? nearestLtcgUnits * unitTaxableGain * 0.025
+    defaultInvestorType !== 'institutional'
+      ? nearestLtcgUnits *
+        unitTaxableGain *
+        (CGT_RATES.individual_short - CGT_RATES.individual_long)
       : 0;
 
   const netWalkAwayValue = Math.max(0, fullSell.receivableBeforeTax - estimatedCgt);
@@ -117,50 +119,175 @@ export function classifyHoldingTaxLots(
   };
 }
 
+/** Taxes each account's slice on its own (separate broker bill, DP fee and lots), then adds them up. */
+export function estimateLiquidation(
+  parts: PositionPart[],
+  liveLtp: number,
+  investorType: InvestorType = 'individual_short',
+  now = new Date()
+): LotTaxClassification {
+  const results = parts.map((p) =>
+    classifyHoldingTaxLots(p.units, liveLtp, p.cost, p.lots, investorType, now)
+  );
+  const sum = (pick: (r: LotTaxClassification) => number) =>
+    results.reduce((s, r) => s + pick(r), 0);
+  const nearest = results
+    .filter((r) => r.nearestLtcgDaysLeft !== null)
+    .sort((a, b) => a.nearestLtcgDaysLeft! - b.nearestLtcgDaysLeft!)[0];
+
+  return {
+    shortTermUnits: sum((r) => r.shortTermUnits),
+    longTermUnits: sum((r) => r.longTermUnits),
+    unclassifiedUnits: sum((r) => r.unclassifiedUnits),
+    nearestLtcgDaysLeft: nearest?.nearestLtcgDaysLeft ?? null,
+    nearestLtcgUnits: nearest?.nearestLtcgUnits ?? 0,
+    nearestLtcgTaxSavings: nearest?.nearestLtcgTaxSavings ?? 0,
+    estimatedCgtAtLtp: sum((r) => r.estimatedCgtAtLtp),
+    estimatedSellFeesAtLtp: sum((r) => r.estimatedSellFeesAtLtp),
+    netWalkAwayValue: sum((r) => r.netWalkAwayValue),
+  };
+}
+
+/** Builds a ledger entry for a sale, net of fees and of the CGT rate in force on the sale date. */
+export function buildSellTransaction(params: {
+  id: string;
+  symbol: string;
+  date: string;
+  units: number;
+  price: number;
+  costPerUnit: number;
+  investorType: InvestorType;
+}): TransactionRecord {
+  const { id, symbol, date, units, price, costPerUnit, investorType } = params;
+  const sale = calculateSellProceeds(units, price, costPerUnit, investorType, cgtRatesOn(date));
+  const cgt = costPerUnit > 0 ? sale.cgt : 0;
+  return {
+    id,
+    symbol,
+    date,
+    type: 'SELL',
+    units,
+    price,
+    fees: sale.totalFees,
+    cgt,
+    netAmount: sale.receivableBeforeTax - cgt,
+    costPerUnit: costPerUnit > 0 ? costPerUnit : undefined,
+  };
+}
+
+/** Sales logged before fees and CGT were recorded stored the gross amount; rebuild those. */
+function withSaleCosts(
+  tx: TransactionRecord,
+  waccFallback: Record<string, number>
+): TransactionRecord {
+  if (tx.type !== 'SELL' || tx.fees !== undefined) return tx;
+  return buildSellTransaction({
+    ...tx,
+    costPerUnit: tx.costPerUnit ?? waccFallback[tx.symbol] ?? 0,
+    investorType: 'individual_short',
+  });
+}
+
 export interface RealizedSummary {
   totalRealizedPL: number;
   totalCashDividends: number;
   totalCgtPaid: number;
   sellCount: number;
   dividendCount: number;
+  sellsMissingCost: number; // left out of totalRealizedPL because their cost is unknown
 }
 
 export function summarizeRealizedLedger(
   transactions: TransactionRecord[],
   waccFallback: Record<string, number> = {}
 ): RealizedSummary {
-  let totalRealizedPL = 0;
-  let totalCashDividends = 0;
-  let totalCgtPaid = 0;
-  let sellCount = 0;
-  let dividendCount = 0;
+  const summary: RealizedSummary = {
+    totalRealizedPL: 0,
+    totalCashDividends: 0,
+    totalCgtPaid: 0,
+    sellCount: 0,
+    dividendCount: 0,
+    sellsMissingCost: 0,
+  };
 
-  for (const tx of transactions) {
+  for (const raw of transactions) {
+    const tx = withSaleCosts(raw, waccFallback);
     if (tx.type === 'DIVIDEND') {
-      dividendCount++;
-      totalCashDividends += tx.netAmount ?? tx.price * tx.units;
+      summary.dividendCount++;
+      summary.totalCashDividends += tx.netAmount ?? tx.price * tx.units;
     } else if (tx.type === 'SELL') {
-      sellCount++;
-      const cgt = tx.cgt ?? 0;
-      totalCgtPaid += cgt;
-      if (tx.netAmount !== undefined) {
-        const costBasis = (waccFallback[tx.symbol] ?? 0) * tx.units;
-        totalRealizedPL += tx.netAmount - costBasis;
-      } else {
-        const gross = tx.price * tx.units - (tx.fees ?? 0) - cgt;
-        const costBasis = (waccFallback[tx.symbol] ?? 0) * tx.units;
-        totalRealizedPL += gross - costBasis;
+      summary.sellCount++;
+      summary.totalCgtPaid += tx.cgt ?? 0;
+      const cost = tx.costPerUnit ?? waccFallback[tx.symbol] ?? 0;
+      if (cost <= 0) {
+        summary.sellsMissingCost++;
+        continue;
       }
+      const net = tx.netAmount ?? tx.price * tx.units - (tx.fees ?? 0) - (tx.cgt ?? 0);
+      summary.totalRealizedPL += net - cost * tx.units;
     }
   }
 
-  return {
-    totalRealizedPL,
-    totalCashDividends,
-    totalCgtPaid,
-    sellCount,
-    dividendCount,
+  return summary;
+}
+
+export interface XirrInputs {
+  flows: CashFlow[];
+  coveredSymbols: number;
+  totalSymbols: number;
+}
+
+/**
+ * Collects cash flows for XIRR. A scrip counts only when its recorded buys minus sells equal the
+ * units held and every buy has a known cost; otherwise its value would show up as profit with no
+ * matching outlay.
+ */
+export function buildXirrInputs(params: {
+  lots: PurchaseLot[];
+  transactions: TransactionRecord[];
+  holdings: Array<{ symbol: string; units: number; netWalkAwayValue: number }>;
+  now?: Date;
+}): XirrInputs {
+  const { lots, transactions, holdings, now = new Date() } = params;
+  const perSymbol = new Map<string, { units: number; flows: CashFlow[] }>();
+  const entry = (symbol: string) => {
+    const key = symbol.trim().toUpperCase();
+    if (!perSymbol.has(key)) perSymbol.set(key, { units: 0, flows: [] });
+    return perSymbol.get(key)!;
   };
+  const add = (symbol: string, date: string, units: number, amount: number) => {
+    const d = new Date(`${date}T00:00:00Z`);
+    if (Number.isNaN(d.getTime())) return;
+    const e = entry(symbol);
+    e.units += units;
+    if (amount !== 0) e.flows.push({ date: d, amount });
+  };
+
+  for (const lot of lots) add(lot.symbol, lot.purchaseDate, lot.units, -(lot.units * lot.rate));
+  for (const raw of transactions) {
+    const tx = withSaleCosts(raw, {});
+    const gross = tx.units * tx.price;
+    if (tx.type === 'BUY') add(tx.symbol, tx.date, tx.units, -(gross + (tx.fees ?? 0)));
+    else if (tx.type === 'SELL') add(tx.symbol, tx.date, -tx.units, tx.netAmount ?? gross);
+    else if (tx.type === 'DIVIDEND') add(tx.symbol, tx.date, 0, tx.netAmount ?? gross);
+  }
+
+  const held = new Map(holdings.map((h) => [h.symbol, h]));
+  const missingCost = new Set(
+    lots.filter((l) => l.rate <= 0).map((l) => l.symbol.trim().toUpperCase())
+  );
+  const flows: CashFlow[] = [];
+  let coveredSymbols = 0;
+  for (const [symbol, e] of perSymbol) {
+    const holding = held.get(symbol);
+    if (missingCost.has(symbol) || Math.abs(e.units - (holding?.units ?? 0)) > 0.01) continue;
+    flows.push(...e.flows);
+    if (holding) {
+      coveredSymbols++;
+      flows.push({ date: now, amount: holding.netWalkAwayValue });
+    }
+  }
+  return { flows, coveredSymbols, totalSymbols: holdings.length };
 }
 
 export interface CashFlow {

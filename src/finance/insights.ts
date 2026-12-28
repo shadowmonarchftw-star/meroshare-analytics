@@ -1,6 +1,7 @@
 import type { CorporateAction, EnrichedHolding, InvestorType, NumberFormatMode } from '../shared/types';
 import type { PortfolioMetrics } from './analytics';
-import { calculateSellProceeds } from './nepseFees';
+import { CGT_RATES, formatRate } from './nepseFees';
+import { estimateLiquidation } from './taxEngine';
 import { computeDaysToDate } from './corporateMath';
 import { formatCurrency, maskText } from '../shared/format';
 
@@ -114,9 +115,9 @@ export function generateSmartInsights(params: {
       headline: `Save ${formatCurrency(metrics.totalPotentialLtcgSavings, numberFormat, {
         compact: true,
         hidden: hiddenNumbers,
-      })} via 5% LTCG`,
+      })} via ${formatRate(CGT_RATES.individual_long)} long-term CGT`,
       detail: soonest
-        ? `Hold ${maskText(soonest.symbol, hiddenNames)} ${soonest.nearestLtcgDaysLeft} more days to cut CGT from 7.5% to 5%.`
+        ? `Hold ${maskText(soonest.symbol, hiddenNames)} ${soonest.nearestLtcgDaysLeft} more days to cut CGT from ${formatRate(CGT_RATES.individual_short)} to ${formatRate(CGT_RATES.individual_long)}.`
         : 'Short-term profitable lots approaching 365-day threshold.',
       actionTab: 'analytics',
     });
@@ -178,20 +179,18 @@ export function computeMarketStressTest(
 ): StressTestResult {
   let shockedValue = 0;
   let shockedWalkAway = 0;
+  let shockedPL = 0;
 
   for (const h of metrics.holdings) {
     const secAdj = sectorShockPct[h.sector] ?? 0;
     const combinedFactor = Math.max(0.05, 1 + (marketShockPct + secAdj) / 100);
     const shockedLtp = h.liveLtp * combinedFactor;
-    const val = shockedLtp * h.units;
-    shockedValue += val;
-
-    const sell = calculateSellProceeds(h.units, shockedLtp, h.cost, investorType);
-    shockedWalkAway += Math.max(0, sell.netReceivable);
+    shockedValue += shockedLtp * h.units;
+    if (h.costedUnits > 0) shockedPL += shockedLtp * h.costedUnits - h.investment;
+    shockedWalkAway += estimateLiquidation(h.positionParts, shockedLtp, investorType).netWalkAwayValue;
   }
 
   const valueDelta = shockedValue - metrics.totalValue;
-  const shockedPL = shockedValue - metrics.totalInvestment;
   const shockedPLPct = metrics.totalInvestment > 0 ? (shockedPL / metrics.totalInvestment) * 100 : 0;
   const shockedGoalPct = portfolioGoal > 0 ? Math.min(100, (shockedValue / portfolioGoal) * 100) : 0;
 

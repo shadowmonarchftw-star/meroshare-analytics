@@ -11,9 +11,10 @@ const base = (size: number, className?: string): JSX.SVGAttributes<SVGSVGElement
   viewBox: '0 0 24 24',
   fill: 'none',
   stroke: 'currentColor',
-  strokeWidth: 2,
-  strokeLinecap: 'round',
-  strokeLinejoin: 'round',
+  // Preact passes SVG attributes through as written, so these need their real names
+  'stroke-width': 2,
+  'stroke-linecap': 'round',
+  'stroke-linejoin': 'round',
   className,
 });
 

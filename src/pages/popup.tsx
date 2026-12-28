@@ -4,6 +4,7 @@ import '../ui/styles/theme.css';
 import type { AccountData, GlobalAppState } from '../shared/types';
 import {
   hasHostPermissions,
+  onStorageChanged,
   openExtensionPage,
   requestHostPermissions,
   sendRuntimeMessage,
@@ -45,6 +46,7 @@ function PopupApp() {
 
   useEffect(() => {
     load();
+    return onStorageChanged(load);
   }, [load]);
 
   const isFamily = selected === FAMILY_KEY && accounts.length > 1;
@@ -62,6 +64,7 @@ function PopupApp() {
         lots: merged.lots,
         settings: global.settings,
         scripDirectory: global.scripDirectory,
+        positionPartsBySymbol: merged.positionPartsBySymbol,
       });
     }
     return computePortfolioMetrics({
@@ -86,6 +89,8 @@ function PopupApp() {
 
   const nf = global.settings.numberFormat;
   const status = getNepseMarketStatus(new Date(), global.settings.customHolidays);
+  const asOf = global.marketCache?.asOf;
+  const session = !asOf || asOf === status.kathmanduDateStr ? 'today' : `on ${asOf}`;
   const topMovers = [...metrics.holdings]
     .filter((h) => Math.abs(h.dailyChangePct) > 0.05)
     .sort((a, b) => Math.abs(b.dailyPL) - Math.abs(a.dailyPL))
@@ -210,7 +215,7 @@ function PopupApp() {
           >
             <span className={metrics.totalDayPL >= 0 ? 'ms-pos' : 'ms-neg'}>
               {formatCurrency(metrics.totalDayPL, nf, { signed: true, compact: true, hidden })} (
-              {formatPercent(metrics.totalDayPLPct, { decimals: 1, hidden })}) today
+              {formatPercent(metrics.totalDayPLPct, { decimals: 1, hidden })}) {session}
             </span>
             <span className={metrics.totalPL >= 0 ? 'ms-pos' : 'ms-neg'}>
               {formatPercent(metrics.totalPLPct, { decimals: 1, hidden })} total
@@ -222,7 +227,7 @@ function PopupApp() {
         {topMovers.length > 0 && (
           <div style={{ marginBottom: 14 }}>
             <div style={{ fontSize: '0.71rem', color: 'var(--text-dim)', marginBottom: 6 }}>
-              Top movers today
+              Top movers {session}
             </div>
             {topMovers.map((h) => (
               <div

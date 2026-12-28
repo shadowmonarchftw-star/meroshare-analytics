@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useMemo, useRef, useState, useLayoutEffect } from 'preact/hooks';
 import type { NetWorthPoint, NumberFormatMode } from '../../shared/types';
+import { getKathmanduDateParts } from '../../shared/marketHours';
 import { formatCurrency, formatPercent } from '../../shared/format';
 
 type RangeKey = '7D' | '1M' | '3M' | '6M' | '1Y' | 'ALL';
@@ -31,20 +32,33 @@ export function EquityCurveChart({
   const [range, setRange] = useState<RangeKey>('3M');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [showNepse, setShowNepse] = useState(false);
+  const [width, setWidth] = useState(820);
+  const chartRef = useRef<HTMLDivElement | null>(null);
+
+  // Drawn at its real pixel width, so it fills the card without stretching the text or lines
+  const hasChart = history.length > 0;
+  useLayoutEffect(() => {
+    const el = chartRef.current;
+    if (!el) return;
+    const measure = () => setWidth(Math.max(280, el.clientWidth));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasChart]);
 
   const series = useMemo(() => {
-    const today = new Date().toISOString().slice(0, 10);
-    const list = [...history];
+    const today = getKathmanduDateParts().dateStr;
+    // Today's saved snapshot can be up to an hour old, so the live value takes its place
+    const list = history.filter((p) => currentValue <= 0 || p.date !== today);
     if (currentValue > 0) {
-      const last = list[list.length - 1];
-      if (!last || last.date !== today) {
-        list.push({
-          date: today,
-          value: Math.round(currentValue),
-          investment: Math.round(currentInvestment),
-          unrealizedPL: Math.round(currentValue - currentInvestment),
-        });
-      }
+      list.push({
+        date: today,
+        value: Math.round(currentValue),
+        investment: Math.round(currentInvestment),
+        unrealizedPL: Math.round(currentValue - currentInvestment),
+        nepseIndex: history.find((p) => p.date === today)?.nepseIndex,
+      });
     }
     if (list.length === 0) return [];
     const maxDays = RANGE_DAYS[range];
@@ -72,7 +86,8 @@ export function EquityCurveChart({
     }
 
     const hasNepse = series.filter((p) => p.nepseIndex && p.nepseIndex > 0).length >= 2;
-    return { changeAmt, changePct, maxDrawdown, hasNepse };
+    const addedCost = last.investment - first.investment;
+    return { changeAmt, changePct, maxDrawdown, hasNepse, addedCost };
   }, [series]);
 
   if (series.length < 2) {
@@ -92,17 +107,17 @@ export function EquityCurveChart({
     );
   }
 
-  const width = 820;
-  const height = 190;
+  const height = 210;
   const padX = 8;
   const padY = 16;
+  const padRight = hidden ? padX : 72; // room for the value labels
 
   const allVals = series.flatMap((p) => (p.investment > 0 ? [p.value, p.investment] : [p.value]));
   const minVal = Math.min(...allVals) * 0.98;
   const maxVal = Math.max(...allVals) * 1.02 || 1;
   const span = Math.max(1, maxVal - minVal);
 
-  const xAt = (i: number) => padX + (i / (series.length - 1)) * (width - padX * 2);
+  const xAt = (i: number) => padX + (i / (series.length - 1)) * (width - padX - padRight);
   const yAt = (v: number) => height - padY - ((v - minVal) / span) * (height - padY * 2);
 
   const valueLine = series
@@ -123,11 +138,12 @@ export function EquityCurveChart({
   if (showNepse && stats?.hasNepse) {
     const baseIdx = series.find((p) => p.nepseIndex)?.nepseIndex || 1;
     const baseVal = series[0].value || 1;
+    // Days without an index reading are skipped, not drawn back at the starting value
     nepseLine = series
-      .map((p, i) => {
-        const scaled = p.nepseIndex ? (p.nepseIndex / baseIdx) * baseVal : baseVal;
-        return `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(scaled).toFixed(1)}`;
-      })
+      .flatMap((p, i) =>
+        p.nepseIndex ? [`${xAt(i).toFixed(1)},${yAt((p.nepseIndex / baseIdx) * baseVal).toFixed(1)}`] : []
+      )
+      .map((point, i) => `${i === 0 ? 'M' : 'L'}${point}`)
       .join(' ');
   }
 
@@ -155,7 +171,9 @@ export function EquityCurveChart({
           )}
           {stats && (
             <span style={{ fontSize: '0.73rem', color: 'var(--text-dim)', fontWeight: 400 }} className="ms-mono">
-              Max DD {hidden ? '••%' : `-${stats.maxDrawdown.toFixed(1)}%`}
+              {!hidden && Math.abs(stats.addedCost) >= 1000 &&
+                `includes ${formatCurrency(stats.addedCost, numberFormat, { signed: true, compact: true })} of cost added · `}
+              Max drawdown {hidden ? '••%' : `-${stats.maxDrawdown.toFixed(1)}%`}
             </span>
           )}
         </div>
@@ -207,30 +225,45 @@ export function EquityCurveChart({
         )}
       </div>
 
+      <div ref={chartRef}>
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        style={{ width: '100%', height: 190, display: 'block', overflow: 'visible' }}
+        role="img"
+        aria-label={`Portfolio value from ${series[0].date} to ${series[series.length - 1].date}`}
+        style={{ width: '100%', height, display: 'block', overflow: 'visible' }}
         onMouseLeave={() => setHoverIdx(null)}
       >
         {/* Subtle horizontal reference lines */}
         {[0.25, 0.5, 0.75].map((frac) => (
-          <line
-            key={frac}
-            x1={padX}
-            x2={width - padX}
-            y1={padY + frac * (height - padY * 2)}
-            y2={padY + frac * (height - padY * 2)}
-            stroke="var(--border)"
-            strokeWidth="1"
-          />
+          <g key={frac}>
+            <line
+              x1={padX}
+              x2={width - padRight}
+              y1={padY + frac * (height - padY * 2)}
+              y2={padY + frac * (height - padY * 2)}
+              stroke="var(--border)"
+              stroke-width="1"
+            />
+            {!hidden && (
+              <text
+                x={width}
+                y={padY + frac * (height - padY * 2) + 4}
+                text-anchor="end"
+                font-size="11"
+                fill="var(--text-dim)"
+              >
+                {formatCurrency(maxVal - frac * span, numberFormat, { compact: true }).replace('Rs. ', '')}
+              </text>
+            )}
+          </g>
         ))}
         {invLine && (
           <path
             d={invLine}
             fill="none"
             stroke="var(--text-dim)"
-            strokeWidth="1.2"
-            strokeDasharray="3 3"
+            stroke-width="1.2"
+            stroke-dasharray="3 3"
             opacity="0.65"
           />
         )}
@@ -239,11 +272,11 @@ export function EquityCurveChart({
             d={nepseLine}
             fill="none"
             stroke="var(--amber)"
-            strokeWidth="1.3"
-            strokeDasharray="2 3"
+            stroke-width="1.3"
+            stroke-dasharray="2 3"
           />
         )}
-        <path d={valueLine} fill="none" stroke={strokeColor} strokeWidth="1.8" />
+        <path d={valueLine} fill="none" stroke={strokeColor} stroke-width="1.8" />
 
         {hoverIdx !== null && (
           <>
@@ -253,7 +286,7 @@ export function EquityCurveChart({
               y1={padY}
               y2={height - padY}
               stroke="var(--border-strong)"
-              strokeWidth="1"
+              stroke-width="1"
             />
             <circle
               cx={xAt(hoverIdx)}
@@ -261,7 +294,7 @@ export function EquityCurveChart({
               r="4"
               fill={strokeColor}
               stroke="var(--surface)"
-              strokeWidth="2"
+              stroke-width="2"
             />
           </>
         )}
@@ -278,6 +311,20 @@ export function EquityCurveChart({
           />
         ))}
       </svg>
+      <div
+        className="ms-mono"
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          paddingRight: padRight,
+          fontSize: '0.7rem',
+          color: 'var(--text-dim)',
+        }}
+      >
+        <span>{series[0].date}</span>
+        <span>{series[series.length - 1].date}</span>
+      </div>
+      </div>
     </div>
   );
 }

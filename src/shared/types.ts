@@ -15,6 +15,17 @@ export interface Holding {
   gainLoss: number;
   sector: string;
   instrumentType?: 'Equity' | 'Promoter' | 'Mutual Fund' | 'Debenture' | 'Other';
+  ltpDate?: string; // Kathmandu date (YYYY-MM-DD) on which `ltp` was read from Mero Share
+}
+
+/**
+ * One account's slice of a holding. Fees, tax lots and WACC belong to a single BOID,
+ * so the family view keeps the slices apart instead of taxing a merged position.
+ */
+export interface PositionPart {
+  units: number;
+  cost: number; // WACC per unit, 0 when unknown
+  lots: PurchaseLot[];
 }
 
 export interface PurchaseLot {
@@ -36,9 +47,12 @@ export interface TransactionRecord {
   fees?: number;
   cgt?: number;
   netAmount?: number;
+  costPerUnit?: number; // WACC at the time of sale
 }
 
 export interface EnrichedHolding extends Holding {
+  positionParts: PositionPart[];
+  costedUnits: number; // units whose WACC is known; P/L covers only these
   liveLtp: number;
   livePrevClose: number;
   liveValue: number;
@@ -95,7 +109,8 @@ export interface CorporateAction {
   cashPct?: number;
   totalPct?: number;
   ratio?: string; // e.g. "1:0.5" or "50%"
-  bookClosure?: string; // YYYY-MM-DD or raw text
+  bookClosure?: string; // YYYY-MM-DD
+  issuePrice?: number; // Right share price per unit
   status?: string;
   fiscalYear?: string;
   source: string;
@@ -136,6 +151,8 @@ export interface MarketQuote {
   sector?: string;
   companyName?: string;
   nepseId?: number;
+  closeOnly?: boolean; // Feed gave the previous close but no traded price
+  date?: string; // Trading date the quote belongs to (YYYY-MM-DD)
 }
 
 export interface MarketDataCache {
@@ -147,6 +164,8 @@ export interface MarketDataCache {
   };
   source: string;
   fetchedAt: string;
+  asOf?: string; // Trading date of the feed (YYYY-MM-DD)
+  closeOnly?: boolean; // True when no live prices were available
 }
 
 export interface NetWorthPoint {

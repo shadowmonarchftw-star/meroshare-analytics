@@ -4,16 +4,36 @@ export const SEBON_FEE_RATE = 0.00015; // 0.015%
 export const DP_FEE_FLAT = 25; // Rs. 25 per transaction per scrip
 export const MIN_BROKER_COMMISSION = 10; // Rs. 10 minimum
 
-export const CGT_RATES: Record<InvestorType, number> = {
-  individual_long: 0.05, // 5% for holding > 365 days
-  individual_short: 0.075, // 7.5% for holding <= 365 days
-  institutional: 0.1, // 10% institutional
-};
+/**
+ * CGT on listed shares by sale date. When the rate changes, append a period; do not edit old ones,
+ * because logged sales are taxed at the rate in force on their own date.
+ */
+export const CGT_SCHEDULE: Array<{ from: string; rates: Record<InvestorType, number> }> = [
+  // Income Tax Act as amended by Finance Act 2082
+  { from: '0000-00-00', rates: { individual_long: 0.05, individual_short: 0.075, institutional: 0.1 } },
+  // Finance Act 2083, effective 1 Shrawan 2083
+  { from: '2026-07-17', rates: { individual_long: 0.075, individual_short: 0.1, institutional: 0.1 } },
+  // Nepal Gazette notice under s.18(1) of the Finance Act 2083
+  { from: '2026-09-22', rates: { individual_long: 0.0375, individual_short: 0.05, institutional: 0.1 } },
+];
+
+export function cgtRatesOn(date: string): Record<InvestorType, number> {
+  const period = [...CGT_SCHEDULE].reverse().find((p) => p.from <= date);
+  return (period ?? CGT_SCHEDULE[0]).rates;
+}
+
+/** Rates in force now. */
+export const CGT_RATES: Record<InvestorType, number> = CGT_SCHEDULE[CGT_SCHEDULE.length - 1].rates;
+
+/** 0.0375 -> "3.75%", 0.05 -> "5%" */
+export function formatRate(rate: number): string {
+  return `${parseFloat((rate * 100).toFixed(2))}%`;
+}
 
 export const CGT_LABELS: Record<InvestorType, string> = {
-  individual_long: 'Long-Term Individual (>365d • 5%)',
-  individual_short: 'Short-Term Individual (≤365d • 7.5%)',
-  institutional: 'Institutional (10%)',
+  individual_long: `Individual, held over 365 days (${formatRate(CGT_RATES.individual_long)})`,
+  individual_short: `Individual, held 365 days or less (${formatRate(CGT_RATES.individual_short)})`,
+  institutional: `Institutional (${formatRate(CGT_RATES.institutional)})`,
 };
 
 /**
@@ -95,7 +115,8 @@ export function calculateSellProceeds(
   units: number,
   sellPrice: number,
   waccPerUnit: number,
-  investorType: InvestorType = 'individual_short'
+  investorType: InvestorType = 'individual_short',
+  rates: Record<InvestorType, number> = CGT_RATES
 ): SellBreakdown {
   const totalCost = Math.max(0, units * waccPerUnit);
   if (units <= 0 || sellPrice <= 0) {
@@ -109,7 +130,7 @@ export function calculateSellProceeds(
       totalCost,
       grossProfit: -totalCost,
       taxableProfit: 0,
-      cgtRate: CGT_RATES[investorType],
+      cgtRate: rates[investorType],
       cgt: 0,
       netReceivable: 0,
       netProfit: -totalCost,
@@ -125,7 +146,7 @@ export function calculateSellProceeds(
   const receivableBeforeTax = turnover - totalFees;
   const grossProfit = receivableBeforeTax - totalCost;
   const taxableProfit = Math.max(0, grossProfit);
-  const cgtRate = CGT_RATES[investorType];
+  const cgtRate = rates[investorType];
   const cgt = taxableProfit * cgtRate;
   const netReceivable = receivableBeforeTax - cgt;
   const netProfit = grossProfit - cgt;

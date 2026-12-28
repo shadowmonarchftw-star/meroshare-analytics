@@ -27,12 +27,12 @@ The generated files in dist/firefox/ match the uploaded XPI/ZIP bundle.
 - **`alarms`**: Runs market-hours-aware LTP refresh checks, price/circuit alert evaluations, and daily net-worth snapshots.
 - **`notifications`**: Displays local desktop notifications when user-configured price targets or corporate actions trigger.
 - **`sidePanel` (Chrome only)**: Lets users view their offline portfolio dashboard in Chrome's side panel.
-- **`host_permissions`**: Restricted strictly to `https://meroshare.cdsc.com.np/*` and `https://webbackend.cdsc.com.np/*`.
-- **`optional_host_permissions`**: Public LTP mirrors and `https://www.sharesansar.com/*` are requested only when the user opts in via the "Enable Live Feeds" button.
+- **`host_permissions` (Mero Share)**: `https://meroshare.cdsc.com.np/*` and `https://webbackend.cdsc.com.np/*`, to show the dashboard and sync the user's own data.
+- **`host_permissions` (public market data)**: `https://www.sharesansar.com/*` for live prices, dividends and right shares, plus `https://fix-previous-ltp.vercel.app/*` and `https://fixes-5elg.onrender.com/*` as previous-close fallbacks. No user data is sent to them.
 
 ## Pre-Publish Checklist
 - [ ] Run `npm run check` (`typecheck` + `test` + dual `build` + `web-ext lint` — zero errors).
 - [ ] Load `dist/chrome` in Chrome and verify popup, side panel, standalone dashboard, Shadow DOM overlay on `#/dashboard`, and Sync.
-- [ ] Load `dist/firefox` in Firefox (`about:debugging`) and verify popup, sidebar, optional permissions prompt, and Sync.
+- [ ] Load `dist/firefox` in Firefox (`about:debugging`) and verify popup, sidebar, live prices, and Sync.
 - [ ] Verify Privacy Policy URL (`https://github.com/shadowmonarchftw-star/meroshare-analytics/blob/main/PRIVACY_POLICY.md`) is live and matches `PRIVACY_POLICY.md`.
 - [ ] Upload `releases/meroshare-analytics-chrome-v4.0.0.zip` to CWS and `releases/meroshare-analytics-firefox-v4.0.0.zip` + `meroshare-analytics-source-v4.0.0.zip` to AMO.

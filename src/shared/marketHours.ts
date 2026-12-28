@@ -70,21 +70,23 @@ function formatDurationMinutes(totalMins: number): string {
 
 /**
  * NEPSE trading schedule (Asia/Kathmandu):
- * - Trading Days: Sunday (0) through Thursday (4); Closed Friday (5) & Saturday (6)
- * - Pre-open: 10:30 - 10:45 NST
- * - Continuous trading: 11:00 - 15:00 NST
+ * - Trading days: Monday to Friday since 6 April 2026, when Nepal moved to a Saturday-Sunday weekend
+ * - Pre-open: 10:30 - 11:00 (order entry until 10:45, then matching)
+ * - Continuous trading: 11:00 - 15:00
  */
+const isWeekend = (dayOfWeek: number): boolean => dayOfWeek === 6 || dayOfWeek === 0;
+
 export function getNepseMarketStatus(now = new Date(), customHolidays: string[] = []): MarketStatus {
   const kt = getKathmanduDateParts(now);
   const totalMin = kt.hours * 60 + kt.minutes;
   const hhmm = kt.hours * 100 + kt.minutes;
 
-  if (kt.dayOfWeek === 5 || kt.dayOfWeek === 6) {
+  if (isWeekend(kt.dayOfWeek)) {
     return {
       isOpen: false,
       session: 'CLOSED_WEEKEND',
       label: 'NEPSE Closed',
-      countdownLabel: 'Opens Sun 11:00 NST',
+      countdownLabel: 'Opens Mon 11:00 NST',
       kathmanduTimeStr: kt.timeStr,
       kathmanduDateStr: kt.dateStr,
     };
@@ -101,7 +103,7 @@ export function getNepseMarketStatus(now = new Date(), customHolidays: string[] 
     };
   }
 
-  if (hhmm >= 1030 && hhmm <= 1045) {
+  if (hhmm >= 1030 && hhmm < 1100) {
     return {
       isOpen: true,
       session: 'PRE_OPEN',
@@ -112,7 +114,7 @@ export function getNepseMarketStatus(now = new Date(), customHolidays: string[] 
     };
   }
 
-  if (hhmm >= 1100 && hhmm <= 1500) {
+  if (hhmm >= 1100 && hhmm < 1500) {
     return {
       isOpen: true,
       session: 'CONTINUOUS',
@@ -126,8 +128,8 @@ export function getNepseMarketStatus(now = new Date(), customHolidays: string[] 
   const countdownLabel =
     totalMin < 11 * 60
       ? `Opens in ${formatDurationMinutes(11 * 60 - totalMin)}`
-      : kt.dayOfWeek === 4
-      ? 'Opens Sun 11:00 NST'
+      : kt.dayOfWeek === 5
+      ? 'Opens Mon 11:00 NST'
       : 'Opens tomorrow 11:00 NST';
 
   return {
@@ -142,11 +144,37 @@ export function getNepseMarketStatus(now = new Date(), customHolidays: string[] 
 
 export function getRecommendedLtpTtlMs(now = new Date(), customHolidays: string[] = []): number {
   const status = getNepseMarketStatus(now, customHolidays);
-  if (status.isOpen) return 2 * 60 * 1000;
+  if (status.isOpen) return 4 * 60 * 1000;
   const kt = getKathmanduDateParts(now);
   const hhmm = kt.hours * 100 + kt.minutes;
-  if (kt.dayOfWeek <= 4 && hhmm > 1500 && hhmm <= 1525 && !customHolidays.includes(kt.dateStr)) {
+  if (!isWeekend(kt.dayOfWeek) && hhmm >= 1500 && hhmm <= 1525 && !customHolidays.includes(kt.dateStr)) {
     return 5 * 60 * 1000;
   }
   return 3 * 60 * 60 * 1000;
+}
+
+/** Start of the most recent post-close window: 15:05 NST on the last trading day. */
+function lastSettledCloseMs(now: Date, customHolidays: string[]): number {
+  for (let back = 0; back < 15; back++) {
+    const day = getKathmanduDateParts(new Date(now.getTime() - back * 86_400_000));
+    if (isWeekend(day.dayOfWeek) || customHolidays.includes(day.dateStr)) continue;
+    const settled = Date.parse(`${day.dateStr}T15:05:00+05:45`);
+    if (settled <= now.getTime()) return settled;
+  }
+  return 0;
+}
+
+/**
+ * True when cached prices need refreshing: past their TTL, or taken before the last close, so a
+ * browser reopened in the evening does not sit on mid-session prices for hours.
+ */
+export function isMarketCacheStale(
+  fetchedAt: string | undefined,
+  now = new Date(),
+  customHolidays: string[] = []
+): boolean {
+  const fetched = Date.parse(fetchedAt ?? '');
+  if (Number.isNaN(fetched)) return true;
+  if (now.getTime() - fetched >= getRecommendedLtpTtlMs(now, customHolidays)) return true;
+  return fetched < lastSettledCloseMs(now, customHolidays);
 }

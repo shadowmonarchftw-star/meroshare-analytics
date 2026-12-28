@@ -1,24 +1,23 @@
+import { PAR_VALUE_OVERRIDES, PROMOTER_SHARES, SCRIP_SECTORS } from './scripReference';
 import type { UserSettings } from './types';
 
 export const SCHEMA_VERSION = 2;
 
 export const ALLOWED_MEROSHARE_API_PREFIX = 'https://webbackend.cdsc.com.np/api/';
 
-export const MARKET_MIRROR_URLS = [
+/** Primary price source: real LTP, previous close and NEPSE index for every traded scrip. */
+export const LIVE_MARKET_URL = 'https://www.sharesansar.com/live-trading';
+
+/** Fallback only: these mirrors publish the previous close, NOT a live price. */
+export const PREVIOUS_CLOSE_MIRROR_URLS = [
   'https://fix-previous-ltp.vercel.app/ltp.json',
-  'https://fixes.netlify.app/public/ltp.json',
   'https://fixes-5elg.onrender.com/ltp.json',
 ] as const;
 
-export const SHARESANSAR_URLS = [
-  { url: 'https://www.sharesansar.com/proposed-dividend', type: 'dividend' as const },
-  { url: 'https://www.sharesansar.com/upcoming-issue', type: 'upcoming_right' as const },
-  { url: 'https://www.sharesansar.com/existing-issues', type: 'existing_right' as const },
-] as const;
+export const SHARESANSAR_BASE_URL = 'https://www.sharesansar.com';
 
 export const OPTIONAL_DATA_ORIGINS = [
   'https://fix-previous-ltp.vercel.app/*',
-  'https://fixes.netlify.app/*',
   'https://fixes-5elg.onrender.com/*',
   'https://www.sharesansar.com/*',
 ];
@@ -102,86 +101,6 @@ export function buildBrokerTmsUrl(brokerNumber: number | null): string | null {
   return `https://tms${padded}.nepsetms.com.np/tms/me/memberclientorderentry`;
 }
 
-export const FALLBACK_SECTORS: Record<string, string> = {
-  // Commercial Banks
-  ADBL: 'Commercial Bank', CZBIL: 'Commercial Bank', EBL: 'Commercial Bank', GBIME: 'Commercial Bank',
-  HBL: 'Commercial Bank', KBL: 'Commercial Bank', LSL: 'Commercial Bank', MBL: 'Commercial Bank',
-  NABIL: 'Commercial Bank', NBL: 'Commercial Bank', NICA: 'Commercial Bank', NIMB: 'Commercial Bank',
-  NMB: 'Commercial Bank', PCBL: 'Commercial Bank', PRVU: 'Commercial Bank', SANIMA: 'Commercial Bank',
-  SBI: 'Commercial Bank', SBL: 'Commercial Bank', SCB: 'Commercial Bank',
-  // Development Banks
-  CORBL: 'Development Bank', EDBL: 'Development Bank', GBBL: 'Development Bank', GRDBL: 'Development Bank',
-  JBBL: 'Development Bank', KRBL: 'Development Bank', KSBBL: 'Development Bank', LBBL: 'Development Bank',
-  MDB: 'Development Bank', MLBL: 'Development Bank', MNBBL: 'Development Bank', NABBC: 'Development Bank',
-  SADBL: 'Development Bank', SAPDBL: 'Development Bank', SHINE: 'Development Bank', SINDU: 'Development Bank',
-  // Finance
-  BFC: 'Finance', CFCL: 'Finance', GFCL: 'Finance', GMFIL: 'Finance', GUFL: 'Finance',
-  ICFC: 'Finance', JFL: 'Finance', MFIL: 'Finance', MPFL: 'Finance', NFS: 'Finance',
-  PFL: 'Finance', PROFL: 'Finance', RLFL: 'Finance', SFCL: 'Finance', SIFC: 'Finance',
-  // Microfinance
-  ACLBSL: 'Microfinance', ALBSL: 'Microfinance', ANLB: 'Microfinance', AVYAN: 'Microfinance',
-  CBBL: 'Microfinance', CYCL: 'Microfinance', DDBL: 'Microfinance', DLBS: 'Microfinance',
-  FMDBL: 'Microfinance', FOWAD: 'Microfinance', GBLBS: 'Microfinance', GILB: 'Microfinance',
-  GLBSL: 'Microfinance', GMFBS: 'Microfinance', HLBSL: 'Microfinance', ILBS: 'Microfinance',
-  JBLB: 'Microfinance', JSLBB: 'Microfinance', KMCDB: 'Microfinance', MATRI: 'Microfinance',
-  MLBBL: 'Microfinance', MLBS: 'Microfinance', MLBSL: 'Microfinance', MSLB: 'Microfinance',
-  NADEP: 'Microfinance', NESDO: 'Microfinance', NICLBSL: 'Microfinance', NMBMF: 'Microfinance',
-  NMFBS: 'Microfinance', NMLBBL: 'Microfinance', NUBL: 'Microfinance', RSDC: 'Microfinance',
-  SAMAJ: 'Microfinance', SHLB: 'Microfinance', SKBBL: 'Microfinance', SLBBL: 'Microfinance',
-  SLBSL: 'Microfinance', SMATA: 'Microfinance', SMB: 'Microfinance', SMFBS: 'Microfinance',
-  SMPDA: 'Microfinance', SWBBL: 'Microfinance', SWMF: 'Microfinance', ULBSL: 'Microfinance',
-  UNLB: 'Microfinance', USLB: 'Microfinance', VLBS: 'Microfinance', WNLB: 'Microfinance',
-  // Life Insurance
-  ALICL: 'Life Insurance', CLI: 'Life Insurance', CREST: 'Life Insurance', GMLI: 'Life Insurance',
-  HLI: 'Life Insurance', ILI: 'Life Insurance', LICN: 'Life Insurance', NLIC: 'Life Insurance',
-  NLICL: 'Life Insurance', PMLI: 'Life Insurance', RNLI: 'Life Insurance', SJLIC: 'Life Insurance',
-  SNLI: 'Life Insurance', SRLI: 'Life Insurance',
-  // Non-Life Insurance
-  HEI: 'Non-Life Insurance', IGI: 'Non-Life Insurance', NICL: 'Non-Life Insurance',
-  NIL: 'Non-Life Insurance', NLG: 'Non-Life Insurance', NMIC: 'Non-Life Insurance',
-  PRIN: 'Non-Life Insurance', RBCL: 'Non-Life Insurance', SALICO: 'Non-Life Insurance',
-  SGIC: 'Non-Life Insurance', SICL: 'Non-Life Insurance', SPIL: 'Non-Life Insurance',
-  UAIL: 'Non-Life Insurance',
-  // Hydropower
-  AHPC: 'Hydropower', AKJCL: 'Hydropower', AKPL: 'Hydropower', API: 'Hydropower',
-  BARUN: 'Hydropower', BEDC: 'Hydropower', BGWT: 'Hydropower', BHDC: 'Hydropower',
-  BHL: 'Hydropower', BHPL: 'Hydropower', BNHC: 'Hydropower', BPCL: 'Hydropower',
-  CHCL: 'Hydropower', CHL: 'Hydropower', CKHL: 'Hydropower', DHPL: 'Hydropower',
-  DOLTI: 'Hydropower', DORDI: 'Hydropower', EHPL: 'Hydropower', GHL: 'Hydropower',
-  GLH: 'Hydropower', GVL: 'Hydropower', HDHPC: 'Hydropower', HHL: 'Hydropower',
-  HPPL: 'Hydropower', HURJA: 'Hydropower', IHL: 'Hydropower', JOSHI: 'Hydropower',
-  KKHC: 'Hydropower', KPCL: 'Hydropower', LEC: 'Hydropower', MAKAR: 'Hydropower',
-  MANDU: 'Hydropower', MBJC: 'Hydropower', MCHL: 'Hydropower', MEHL: 'Hydropower',
-  MEL: 'Hydropower', MEN: 'Hydropower', MHCL: 'Hydropower', MHL: 'Hydropower',
-  MHNL: 'Hydropower', MKCL: 'Hydropower', MKHC: 'Hydropower', MKHL: 'Hydropower',
-  MKJC: 'Hydropower', MMKJL: 'Hydropower', MSHL: 'Hydropower', NGPL: 'Hydropower',
-  NHDL: 'Hydropower', NHPC: 'Hydropower', NYADI: 'Hydropower', PHCL: 'Hydropower',
-  PMHPL: 'Hydropower', PPCL: 'Hydropower', PPL: 'Hydropower', RADHI: 'Hydropower',
-  RAWA: 'Hydropower', RFPL: 'Hydropower', RHGCL: 'Hydropower', RHPL: 'Hydropower',
-  RIDI: 'Hydropower', RURU: 'Hydropower', SAHAS: 'Hydropower', SGHC: 'Hydropower',
-  SHEL: 'Hydropower', SHPC: 'Hydropower', SIKLES: 'Hydropower', SJCL: 'Hydropower',
-  SMH: 'Hydropower', SMHL: 'Hydropower', SMJC: 'Hydropower', SPC: 'Hydropower',
-  SPDL: 'Hydropower', SPHL: 'Hydropower', SPL: 'Hydropower', SSHL: 'Hydropower',
-  TAMOR: 'Hydropower', TPC: 'Hydropower', TSHL: 'Hydropower', TVCL: 'Hydropower',
-  UHEWA: 'Hydropower', ULHC: 'Hydropower', UMHL: 'Hydropower', UMRH: 'Hydropower',
-  UNHPL: 'Hydropower', UPCL: 'Hydropower', UPPER: 'Hydropower', USHEC: 'Hydropower',
-  USHL: 'Hydropower', VLUCL: 'Hydropower',
-  // Hotels & Tourism
-  CGH: 'Hotels', CITY: 'Hotels', KDL: 'Hotels', OHL: 'Hotels', SHL: 'Hotels', TRH: 'Hotels',
-  // Manufacturing & Processing
-  BNL: 'Manufacturing', BNT: 'Manufacturing', GCIL: 'Manufacturing', HDL: 'Manufacturing',
-  NLO: 'Manufacturing', OMPL: 'Manufacturing', SARBTM: 'Manufacturing', SHIVM: 'Manufacturing',
-  SONA: 'Manufacturing', UNL: 'Manufacturing',
-  // Trading
-  BBC: 'Trading', STC: 'Trading',
-  // Telecom & Others
-  HRL: 'Others', MKCL_OTHER: 'Others', NRIC: 'Others', NRM: 'Others', NTC: 'Telecom',
-  NWCL: 'Others',
-  // Investment
-  CHDC: 'Investment', CIT: 'Investment', ENL: 'Investment', HATHY: 'Investment',
-  HIDCL: 'Investment', NIFRA: 'Investment', NRN: 'Investment',
-};
-
 export const FALLBACK_NEPSE_IDS: Record<string, number> = {
   ADBL: 397, AHPC: 360, AKPL: 2757, API: 697, BARUN: 686, BBC: 156, BFC: 227,
   BNL: 195, BNT: 213, BPCL: 153, CBBL: 164, CFCL: 245, CGH: 2917, CHCL: 154,
@@ -207,6 +126,11 @@ export function inferInstrumentType(
 ): 'Equity' | 'Promoter' | 'Mutual Fund' | 'Debenture' | 'Other' {
   const s = symbol.trim().toUpperCase();
   if (!s) return 'Other';
+  // The reference list wins over name patterns: NMBMF and SWMF are microfinance equities, not funds
+  const knownSector = SCRIP_SECTORS[s];
+  if (knownSector === 'Mutual Fund' || knownSector === 'Debenture') return knownSector;
+  if (knownSector) return 'Equity';
+  if (PROMOTER_SHARES.has(s)) return 'Promoter';
   // Debentures typically end in 2-digit maturity year or D84/D86/BD87/SBD87 etc.
   if (/(?:D|BD|LD|SB|CD)\d{2,4}$/.test(s) || /\d{2}\/\d{2}/.test(s)) return 'Debenture';
   // Promoter shares often end in P or PO (except standard symbols like API, BPCL, etc.)
@@ -222,6 +146,14 @@ export function resolveSector(
   directory?: Record<string, { sector: string }>
 ): string {
   const cleanSym = symbol.trim().toUpperCase();
+  if (SCRIP_SECTORS[cleanSym]) return SCRIP_SECTORS[cleanSym];
+
+  const inst = inferInstrumentType(cleanSym);
+  if (inst === 'Promoter') {
+    const baseSector = SCRIP_SECTORS[cleanSym.replace(/PO$|P$/, '')];
+    if (baseSector) return baseSector;
+  }
+
   for (const c of candidates) {
     if (typeof c === 'string' && c.trim() && c.trim().toLowerCase() !== 'others') {
       return normalizeSectorLabel(c.trim());
@@ -229,16 +161,20 @@ export function resolveSector(
   }
   const dirEntry = directory?.[cleanSym];
   if (dirEntry?.sector) return normalizeSectorLabel(dirEntry.sector);
-  if (FALLBACK_SECTORS[cleanSym]) return FALLBACK_SECTORS[cleanSym];
 
-  const inst = inferInstrumentType(cleanSym);
   if (inst === 'Mutual Fund') return 'Mutual Fund';
   if (inst === 'Debenture') return 'Debenture';
-  if (inst === 'Promoter') {
-    const base = cleanSym.replace(/PO$|P$/, '');
-    if (FALLBACK_SECTORS[base]) return FALLBACK_SECTORS[base];
-  }
   return 'Others';
+}
+
+/** Face value per unit. Dividends are declared as a % of this, so funds (Rs. 10) differ from equity. */
+export function getParValue(symbol: string): number {
+  const s = symbol.trim().toUpperCase();
+  if (PAR_VALUE_OVERRIDES[s]) return PAR_VALUE_OVERRIDES[s];
+  const inst = inferInstrumentType(s);
+  if (inst === 'Mutual Fund') return 10;
+  if (inst === 'Debenture') return 1000;
+  return 100;
 }
 
 export function normalizeSectorLabel(raw: string): string {

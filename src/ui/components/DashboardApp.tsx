@@ -14,6 +14,7 @@ import type {
 import {
   getAppVersion,
   hasHostPermissions,
+  onStorageChanged,
   openExtensionPage,
   requestHostPermissions,
   sendRuntimeMessage,
@@ -28,7 +29,7 @@ import {
   maskText,
   sanitizeCsvCell,
 } from '../../shared/format';
-import { getNepseMarketStatus } from '../../shared/marketHours';
+import { getKathmanduDateParts, getNepseMarketStatus } from '../../shared/marketHours';
 import {
   computePortfolioMetrics,
   consolidateFamilyAccounts,
@@ -60,6 +61,7 @@ import { VedicTab } from './VedicTab';
 import { BackupSettingsModal } from './BackupSettingsModal';
 import { Modal } from './Modal';
 import { ToastStack, type ToastItem } from './Toast';
+import { printHtmlDocument } from '../printReport';
 import {
   IconClose,
   IconEye,
@@ -91,6 +93,14 @@ interface DashboardProps {
 }
 
 const FAMILY_VIEW_KEY = '__ALL_FAMILY__';
+/** The feeds are read page by page, which can outlast the default message timeout. */
+const FEED_TIMEOUT_MS = 60_000;
+
+/** Green or red for a known gain or loss, dim when the WACC is missing. */
+function plClass(h: EnrichedHolding): string {
+  if (h.costedUnits === 0) return 'ms-dim';
+  return h.liveGainLoss >= 0 ? 'ms-pos' : 'ms-neg';
+}
 
 export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   const [globalState, setGlobalState] = useState<GlobalAppState | null>(null);
@@ -112,6 +122,8 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
   const [drawerSymbol, setDrawerSymbol] = useState<string | null>(null);
+  const [alertSymbol, setAlertSymbol] = useState<string | undefined>(undefined);
+  const [now, setNow] = useState(() => new Date());
   const [calcSymbol, setCalcSymbol] = useState<string | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -153,7 +165,14 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
 
   useEffect(() => {
     reloadAll();
+    return onStorageChanged(reloadAll);
   }, [reloadAll]);
+
+  // Keeps the market countdown and the "x ago" labels moving
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const settings = globalState?.settings;
   const isFamilyView = selectedKey === FAMILY_VIEW_KEY && accounts.length > 1;
@@ -174,11 +193,11 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
         setMenuOpen(false);
       }
 
-      const target = e.target as HTMLElement | null;
-      const isTyping =
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
-      if (isTyping) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Inside Mero Share this app lives in a shadow root, where e.target is the host element and
+      // not the field being typed in
+      const target = e.composedPath()[0];
+      if (target instanceof HTMLElement && target.closest('input, textarea, select')) return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -197,8 +216,8 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
 
   const marketData = globalState?.marketCache?.data ?? {};
   const marketStatus = useMemo(
-    () => getNepseMarketStatus(new Date(), settings?.customHolidays ?? []),
-    [settings?.customHolidays]
+    () => getNepseMarketStatus(now, settings?.customHolidays ?? []),
+    [now, settings?.customHolidays]
   );
 
   const metrics = useMemo(() => {
@@ -213,6 +232,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
         settings,
         scripDirectory: globalState?.scripDirectory,
         accountBreakdownBySymbol: merged.accountBreakdownBySymbol,
+        positionPartsBySymbol: merged.positionPartsBySymbol,
       });
     }
     return computePortfolioMetrics({
@@ -232,12 +252,21 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
 
   const activeHistory = useMemo(() => {
     if (!isFamilyView) return activeAccount?.netWorthHistory ?? [];
-    const byDate = new Map<string, { value: number; investment: number; nepseIndex?: number }>();
+    const byDate = new Map<
+      string,
+      { value: number; investment: number; unrealizedPL: number; nepseIndex?: number }
+    >();
     for (const acc of accounts) {
       for (const pt of acc.netWorthHistory) {
-        const cur = byDate.get(pt.date) ?? { value: 0, investment: 0, nepseIndex: pt.nepseIndex };
+        const cur = byDate.get(pt.date) ?? {
+          value: 0,
+          investment: 0,
+          unrealizedPL: 0,
+          nepseIndex: pt.nepseIndex,
+        };
         cur.value += pt.value;
         cur.investment += pt.investment;
+        cur.unrealizedPL += pt.unrealizedPL;
         if (pt.nepseIndex) cur.nepseIndex = pt.nepseIndex;
         byDate.set(pt.date, cur);
       }
@@ -247,7 +276,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
         date,
         value: d.value,
         investment: d.investment,
-        unrealizedPL: d.value - d.investment,
+        unrealizedPL: d.unrealizedPL,
         nepseIndex: d.nepseIndex,
       }))
       .sort((a, b) => a.date.localeCompare(b.date));
@@ -272,11 +301,14 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   const activeOpenIssues = activeAccount?.openIssues ?? [];
   const corporateActions = globalState?.corporateActions ?? [];
 
+  // Actions on held scrips whose book is still open, or whose closure date is not announced
   const matchedCorporate = useMemo(() => {
     if (!metrics) return [];
     const held = new Set(metrics.holdings.map((h) => h.symbol));
-    return corporateActions.filter((a) => held.has(a.symbol.toUpperCase()));
-  }, [metrics, corporateActions]);
+    return corporateActions.filter(
+      (a) => held.has(a.symbol.toUpperCase()) && (computeDaysToDate(a.bookClosure, now) ?? 0) >= 0
+    );
+  }, [metrics, corporateActions, now]);
 
   // Single quiet factual notice (only when there's an actual action needed)
   const urgentBookClosure = useMemo(() => {
@@ -318,7 +350,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
     const investment = filteredHoldings.reduce((s, h) => s + h.investment, 0);
     const liveValue = filteredHoldings.reduce((s, h) => s + h.liveValue, 0);
     const dailyPL = filteredHoldings.reduce((s, h) => s + h.dailyPL, 0);
-    const gainLoss = liveValue - investment;
+    const gainLoss = filteredHoldings.reduce((s, h) => s + h.liveGainLoss, 0);
     const gainLossPct = investment > 0 ? (gainLoss / investment) * 100 : 0;
     return { units, investment, liveValue, dailyPL, gainLoss, gainLossPct };
   }, [filteredHoldings]);
@@ -359,22 +391,28 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
       const res = await sendRuntimeMessage<{ ok?: boolean; updated?: boolean; source?: string }>({
         type: 'REFRESH_MARKET_DATA',
         force: true,
-      });
+      }, FEED_TIMEOUT_MS);
       await reloadAll();
-      if (res?.updated) toast(`LTP updated (${res.source || 'live'})`, 'success');
-      else toast('Market feed unreachable — using cached prices.', 'info');
+      if (res?.updated) toast(`Prices updated from ${res.source || 'the live feed'}.`, 'success');
+      else toast('Could not reach the price feed. Showing the last saved prices.', 'info');
+    } catch {
+      toast('Could not reach the price feed. Showing the last saved prices.', 'error');
     } finally {
       setRefreshingLtp(false);
     }
   };
 
   const handleRefreshCorporate = async () => {
-    const res = await sendRuntimeMessage<{ ok?: boolean; count?: number }>({
-      type: 'REFRESH_CORPORATE_ACTIONS',
-      force: true,
-    });
-    await reloadAll();
-    toast(`Refreshed corporate actions (${res?.count ?? 0}).`, 'info');
+    try {
+      const res = await sendRuntimeMessage<{ ok?: boolean; count?: number }>(
+        { type: 'REFRESH_CORPORATE_ACTIONS', force: true },
+        FEED_TIMEOUT_MS
+      );
+      await reloadAll();
+      toast(`Checked ${res?.count ?? 0} dividends and right shares.`, 'info');
+    } catch {
+      toast('Could not reach ShareSansar. Try again in a minute.', 'error');
+    }
   };
 
   const handleEnableFeeds = async () => {
@@ -411,12 +449,12 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
       sanitizeCsvCell(hiddenNumbers ? '' : h.liveLtp.toFixed(2)),
       sanitizeCsvCell(h.dailyChangePct.toFixed(2)),
       sanitizeCsvCell(hiddenNumbers ? '' : Math.round(h.dailyPL)),
-      sanitizeCsvCell(hiddenNumbers ? '' : h.cost.toFixed(2)),
-      sanitizeCsvCell(hiddenNumbers ? '' : h.adjustedWacc.toFixed(2)),
-      sanitizeCsvCell(hiddenNumbers ? '' : Math.round(h.investment)),
+      sanitizeCsvCell(hiddenNumbers || !h.costedUnits ? '' : h.cost.toFixed(2)),
+      sanitizeCsvCell(hiddenNumbers || !h.costedUnits ? '' : h.adjustedWacc.toFixed(2)),
+      sanitizeCsvCell(hiddenNumbers || !h.costedUnits ? '' : Math.round(h.investment)),
       sanitizeCsvCell(hiddenNumbers ? '' : Math.round(h.liveValue)),
-      sanitizeCsvCell(hiddenNumbers ? '' : Math.round(h.liveGainLoss)),
-      sanitizeCsvCell(hiddenNumbers ? '' : h.liveGainLossPct.toFixed(2)),
+      sanitizeCsvCell(hiddenNumbers || !h.costedUnits ? '' : Math.round(h.liveGainLoss)),
+      sanitizeCsvCell(hiddenNumbers || !h.costedUnits ? '' : h.liveGainLossPct.toFixed(2)),
       sanitizeCsvCell(h.weightPct.toFixed(2)),
       sanitizeCsvCell(hiddenNumbers ? '' : Math.round(h.netWalkAwayValue)),
     ]);
@@ -426,7 +464,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `MS_Portfolio_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `MS_Portfolio_${getKathmanduDateParts().dateStr}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -445,12 +483,16 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
           <td>${escapeHtml(maskText(h.sector, hiddenNames))}</td>
           <td class="num">${hiddenNumbers ? '••••' : formatNumber(h.units, nf)}</td>
           <td class="num">${hiddenNumbers ? '••••' : h.liveLtp.toFixed(2)}</td>
-          <td class="num">${hiddenNumbers ? '••••' : h.cost.toFixed(2)}</td>
+          <td class="num">${hiddenNumbers ? '••••' : h.costedUnits ? h.cost.toFixed(2) : '—'}</td>
           <td class="num">${escapeHtml(formatCurrency(h.investment, nf, { hidden: hiddenNumbers }))}</td>
           <td class="num">${escapeHtml(formatCurrency(h.liveValue, nf, { hidden: hiddenNumbers }))}</td>
-          <td class="num ${h.liveGainLoss >= 0 ? 'pos' : 'neg'}">${escapeHtml(
-            formatCurrency(h.liveGainLoss, nf, { signed: true, hidden: hiddenNumbers })
-          )} (${escapeHtml(formatPercent(h.liveGainLossPct, { hidden: hiddenNumbers }))})</td>
+          <td class="num ${h.liveGainLoss >= 0 ? 'pos' : 'neg'}">${
+            h.costedUnits
+              ? `${escapeHtml(
+                  formatCurrency(h.liveGainLoss, nf, { signed: true, hidden: hiddenNumbers })
+                )} (${escapeHtml(formatPercent(h.liveGainLossPct, { hidden: hiddenNumbers }))})`
+              : '—'
+          }</td>
         </tr>`
       )
       .join('');
@@ -468,10 +510,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
       th, td { padding: 8px 8px; border-bottom: 1px solid #e4e4e7; text-align: left; }
       th { font-size: 0.7rem; color: #71717a; font-weight: 500; }
       .num { text-align: right; font-variant-numeric: tabular-nums; }
-      .btn { padding: 8px 16px; background: #09090b; color: #fff; border: 0; border-radius: 6px; font-weight: 500; cursor: pointer; margin-bottom: 20px; }
-      @media print { .no-print { display: none; } }
     </style></head><body>
-      <div class="no-print"><button class="btn" id="printBtn">Print / Save PDF</button></div>
       <h1>Portfolio Report${isFamilyView ? ' — Family Consolidated' : ''}</h1>
       <div class="sub">${metrics.holdings.length} holdings · ${escapeHtml(dateStr)} · v${escapeHtml(getAppVersion())}</div>
       <div class="grid">
@@ -482,13 +521,9 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
       </div>
       <table><thead><tr><th>Scrip</th><th>Sector</th><th class="num">Units</th><th class="num">LTP</th><th class="num">WACC</th><th class="num">Cost</th><th class="num">Value</th><th class="num">Return</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>
-      <script>document.getElementById('printBtn').addEventListener('click',()=>window.print());</script>
     </body></html>`;
 
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank', 'noopener,noreferrer');
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    printHtmlDocument(html);
   };
 
   if (!globalState || !settings || !metrics) {
@@ -508,6 +543,14 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
   const goalPct = activeGoal > 0 ? Math.min(100, (metrics.totalValue / activeGoal) * 100) : 0;
   const tmsUrl = buildBrokerTmsUrl(settings.brokerNumber);
   const healthGrade = computeHealthGrade(metrics.healthScore);
+
+  const cache = globalState.marketCache;
+  const isTodaysSession = !cache?.asOf || cache.asOf === marketStatus.kathmanduDateStr;
+  const sessionLabel = isTodaysSession ? 'today' : `on ${cache?.asOf}`;
+  // The family total is only as fresh as its least recently synced account
+  const lastSynced = isFamilyView
+    ? accounts.map((a) => a.lastUpdated).sort((a, b) => (a ?? '').localeCompare(b ?? ''))[0]
+    : activeAccount?.lastUpdated;
 
   const saveAccount = async (partial: Partial<Omit<AccountData, 'profile'>>) => {
     if (!activeAccount || isFamilyView) return;
@@ -632,7 +675,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                 title="Search or jump (Ctrl+K / Cmd+K)"
               >
                 <IconSearch size={14} />
-                <span className="ms-kbd">⌘K</span>
+                <span className="ms-kbd ms-wide-only">⌘K</span>
               </button>
 
               <button
@@ -796,7 +839,34 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
             </div>
           )}
 
-          {/* Open Editorial Ledger Header (Zero Card-in-Card Nesting) */}
+          {metrics.holdings.length === 0 && (
+            <section className="ms-card ms-empty">
+              <h1>No holdings here yet</h1>
+              <ol>
+                {mode === 'injected' ? (
+                  <li>Press Sync. It reads your shares, WACC and IPO history from this Mero Share session.</li>
+                ) : (
+                  <>
+                    <li>Open Mero Share and log in.</li>
+                    <li>On its dashboard page, press Sync.</li>
+                  </>
+                )}
+                <li>For family accounts, log in to each one and sync it once.</li>
+              </ol>
+              <button
+                type="button"
+                className="ms-btn primary"
+                disabled={Boolean(syncProgress)}
+                onClick={handleSync}
+              >
+                {mode === 'injected' ? 'Sync now' : 'Open Mero Share'}
+              </button>
+              <p>Your portfolio is stored only in this browser.</p>
+            </section>
+          )}
+
+          {/* Portfolio summary */}
+          {metrics.holdings.length > 0 && (
           <section className="ms-ledger-head" aria-label="Portfolio summary">
             <div>
               <p className="ms-ledger-label">
@@ -806,7 +876,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                     : activeAccount?.profile.label || 'Portfolio'}
                 </span>
                 <span>·</span>
-                <span>Synced {formatRelativeTime(activeAccount?.lastUpdated)}</span>
+                <span>Synced {formatRelativeTime(lastSynced)}</span>
                 {globalState.marketCache?.nepseIndex && (
                   <>
                     <span>·</span>
@@ -831,16 +901,16 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                       hidden: hiddenNumbers,
                     })}
                   </strong>{' '}
-                  ({formatPercent(metrics.totalDayPLPct, { hidden: hiddenNumbers })}) today
+                  ({formatPercent(metrics.totalDayPLPct, { hidden: hiddenNumbers })}) {sessionLabel}
                 </span>
-                <span style={{ color: 'var(--border-strong)' }}>|</span>
+                <span className="ms-sep">|</span>
                 <span className={metrics.totalPL >= 0 ? 'ms-pos' : 'ms-neg'}>
                   {formatCurrency(metrics.totalPL, nf, { signed: true, hidden: hiddenNumbers })} (
                   {formatPercent(metrics.totalPLPct, { hidden: hiddenNumbers })}) all time
                 </span>
                 {breadth.total > 0 && (
                   <>
-                    <span style={{ color: 'var(--border-strong)' }}>|</span>
+                    <span className="ms-sep">|</span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.76rem', color: 'var(--text-dim)' }}>
                       <span className="ms-pos">{breadth.advancers}↑</span>
                       <span className="ms-breadth-track">
@@ -907,18 +977,39 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
               </div>
             </div>
           </section>
+          )}
 
-          {/* Single Quiet Factual Notice (only if actionable) */}
-          {metrics.missingWaccStocks.length > 0 ? (
+          {metrics.holdings.length > 0 && cache?.closeOnly && (
             <div className="ms-notice">
               <span>
-                <strong>{metrics.missingWaccStocks.length} scrip(s) missing WACC</strong> (
+                <strong>Live prices are unavailable.</strong> Showing previous closing prices, so
+                today's change may read as zero.
+              </span>
+              <button
+                type="button"
+                className="ms-btn sm"
+                disabled={refreshingLtp}
+                onClick={handleRefreshMarket}
+              >
+                Try again
+              </button>
+            </div>
+          )}
+
+          {/* Factual notices (only if actionable) */}
+          {activeTab === 'overview' && metrics.missingWaccStocks.length > 0 && (
+            <div className="ms-notice">
+              <span>
+                <strong>
+                  {metrics.missingWaccStocks.length}{' '}
+                  {metrics.missingWaccStocks.length === 1 ? 'scrip has' : 'scrips have'} no WACC
+                </strong> (
                 {metrics.missingWaccStocks
                   .slice(0, 5)
                   .map((s) => maskText(s.symbol, hiddenNames))
                   .join(', ')}
-                {metrics.missingWaccStocks.length > 5 ? '…' : ''}). Complete My Purchase Source in
-                Mero Share for exact P/L.
+                {metrics.missingWaccStocks.length > 5 ? '…' : ''}). Left out of P/L
+                until you complete My Purchase Source in Mero Share and sync again.
               </span>
               <button
                 type="button"
@@ -931,7 +1022,8 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                 Filter
               </button>
             </div>
-          ) : urgentBookClosure ? (
+          )}
+          {activeTab === 'overview' && urgentBookClosure && (
             <div className="ms-notice">
               <span>
                 <strong>{maskText(urgentBookClosure.action.symbol, hiddenNames)}</strong> book
@@ -945,10 +1037,10 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                 View
               </button>
             </div>
-          ) : null}
+          )}
 
           {/* TAB: OVERVIEW */}
-          {activeTab === 'overview' && (
+          {activeTab === 'overview' && metrics.holdings.length > 0 && (
             <div>
               <EquityCurveChart
                 history={activeHistory}
@@ -1058,7 +1150,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
               {/* Movers & Heavyweights */}
               <div className="ms-grid two">
                 <div className="ms-card">
-                  <div className="ms-card-title">Today's Movers</div>
+                  <div className="ms-card-title">{isTodaysSession ? "Today's Movers" : `Movers ${sessionLabel}`}</div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
                     <div>
                       <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: 8 }}>
@@ -1158,9 +1250,11 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                           <span>{formatCurrency(h.liveValue, nf, { compact: true, hidden: hiddenNumbers })}</span>
                           <span
                             style={{ width: 64, textAlign: 'right' }}
-                            className={h.liveGainLoss >= 0 ? 'ms-pos' : 'ms-neg'}
+                            className={plClass(h)}
                           >
-                            {formatPercent(h.liveGainLossPct, { decimals: 1, hidden: hiddenNumbers })}
+                            {h.costedUnits
+                              ? formatPercent(h.liveGainLossPct, { decimals: 1, hidden: hiddenNumbers })
+                              : '—'}
                           </span>
                         </div>
                       </div>
@@ -1207,7 +1301,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                       ['all', 'All'],
                       ['profit', 'Profit'],
                       ['loss', 'Loss'],
-                      ['zero_wacc', '0 WACC'],
+                      ['zero_wacc', 'No WACC'],
                       ['circuit', 'Circuit'],
                     ] as const
                   ).map(([key, label]) => (
@@ -1277,7 +1371,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                         </tr>
                       ) : (
                         filteredHoldings.map((h) => {
-                          const corp = corporateActions.filter(
+                          const corp = matchedCorporate.filter(
                             (c) => c.symbol.toUpperCase() === h.symbol
                           );
                           return (
@@ -1291,7 +1385,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                                   <strong className="ms-mono">{maskText(h.symbol, hiddenNames)}</strong>
                                   {h.isCircuitUp && <span className="ms-badge green">+10%</span>}
                                   {h.isCircuitDown && <span className="ms-badge red">-10%</span>}
-                                  {h.hasMissingWacc && <span className="ms-badge amber">0 WACC</span>}
+                                  {h.hasMissingWacc && <span className="ms-badge amber">No WACC</span>}
                                   {corp.slice(0, 1).map((c) => (
                                     <span key={c.id} className="ms-badge">
                                       {c.type === 'Dividend' ? 'DIV' : 'RIGHT'}
@@ -1328,8 +1422,8 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                                 </div>
                               </td>
                               <td className="num ms-mono" style={{ color: 'var(--text-muted)' }}>
-                                {hiddenNumbers ? '•••' : h.cost.toFixed(2)}
-                                {h.pendingBonusUnits > 0 && (
+                                {!h.costedUnits ? '—' : hiddenNumbers ? '•••' : h.cost.toFixed(2)}
+                                {h.costedUnits > 0 && h.pendingBonusUnits > 0 && (
                                   <div style={{ fontSize: '0.68rem', color: 'var(--amber)' }}>
                                     {hiddenNumbers ? '•••' : h.adjustedWacc.toFixed(2)} adj
                                   </div>
@@ -1350,23 +1444,27 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                                 {hiddenNumbers ? '••%' : `${h.weightPct.toFixed(1)}%`}
                               </td>
                               <td
-                                className={`num ms-mono ${
-                                  h.liveGainLoss >= 0 ? 'ms-pos' : 'ms-neg'
-                                }`}
+                                className={`num ms-mono ${plClass(h)}`}
                               >
-                                <div style={{ fontWeight: 600 }}>
-                                  {formatCurrency(h.liveGainLoss, nf, {
-                                    signed: true,
-                                    compact: true,
-                                    hidden: hiddenNumbers,
-                                  })}
-                                </div>
-                                <div style={{ fontSize: '0.69rem' }}>
-                                  {formatPercent(h.liveGainLossPct, {
-                                    decimals: 1,
-                                    hidden: hiddenNumbers,
-                                  })}
-                                </div>
+                                {h.costedUnits === 0 ? (
+                                  '—'
+                                ) : (
+                                  <>
+                                    <div style={{ fontWeight: 600 }}>
+                                      {formatCurrency(h.liveGainLoss, nf, {
+                                        signed: true,
+                                        compact: true,
+                                        hidden: hiddenNumbers,
+                                      })}
+                                    </div>
+                                    <div style={{ fontSize: '0.69rem' }}>
+                                      {formatPercent(h.liveGainLossPct, {
+                                        decimals: 1,
+                                        hidden: hiddenNumbers,
+                                      })}
+                                    </div>
+                                  </>
+                                )}
                               </td>
                               <td className="num ms-mono" style={{ color: 'var(--text-dim)', fontSize: '0.75rem' }}>
                                 {h.liveGainLoss < 0
@@ -1476,7 +1574,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                   ? accounts.flatMap((a) => a.transactions)
                   : activeAccount?.transactions ?? []
               }
-              waccData={activeAccount?.waccData ?? {}}
+              waccData={isFamilyView ? {} : activeAccount?.waccData ?? {}}
               targetSectorWeights={settings.targetSectorWeights}
               portfolioGoal={activeGoal}
               investorType={settings.defaultInvestorType}
@@ -1493,7 +1591,13 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                 await saveAccount({
                   transactions: [tx, ...(activeAccount?.transactions ?? [])],
                 });
-                toast(`Logged ${tx.type} for ${tx.symbol}.`, 'success');
+                toast(`Logged ${tx.type === 'SELL' ? 'sale' : 'dividend'} for ${tx.symbol}.`, 'success');
+              }}
+              onDeleteTransaction={async (id: string) => {
+                await saveAccount({
+                  transactions: (activeAccount?.transactions ?? []).filter((t) => t.id !== id),
+                });
+                toast('Entry removed.', 'info');
               }}
             />
           )}
@@ -1540,7 +1644,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
               </div>
 
               {toolsSubTab === 'calculators' ? (
-                <div className="ms-grid three">
+                <div className="ms-grid three" key={calcSymbol}>
                   <ExitPlannerPanel
                     holdings={metrics.holdings}
                     initialSymbol={calcSymbol}
@@ -1568,6 +1672,8 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                 </div>
               ) : (
                 <AlertsCenter
+                  key={alertSymbol}
+                  initialSymbol={alertSymbol}
                   alerts={activeAlerts}
                   watchlist={activeWatchlist}
                   marketData={marketData}
@@ -1679,7 +1785,7 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
           setDrawerSymbol(null);
           setToolsSubTab('alerts');
           setActiveTab('tools');
-          toast(`Add alert for ${sym}.`, 'info');
+          setAlertSymbol(sym);
         }}
         onOpenCalculator={(sym) => {
           setCalcSymbol(sym);

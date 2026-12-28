@@ -47,6 +47,8 @@ describe('AES-GCM backup crypto, schema validation, formatters & Vedic engine', 
 
     expect(sanitizeCsvCell('=CMD()')).toBe("'=CMD()");
     expect(sanitizeCsvCell('+SUM(A1)')).toBe("'+SUM(A1)");
+    expect(sanitizeCsvCell('-2500')).toBe('-2500');
+    expect(sanitizeCsvCell('-2+3')).toBe("'-2+3");
     expect(sanitizeCsvCell('Bank, Ltd')).toBe('"Bank, Ltd"');
   });
 

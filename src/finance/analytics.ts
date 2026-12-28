@@ -4,13 +4,14 @@ import type {
   Holding,
   InvestorType,
   MarketQuote,
+  PositionPart,
   PurchaseLot,
   UserSettings,
 } from '../shared/types';
 import { inferInstrumentType, resolveSector, SECTOR_COLORS } from '../shared/constants';
 import { solveTargetSellPrice } from './nepseFees';
 import { calculateBonusAdjustedWacc } from './wacc';
-import { classifyHoldingTaxLots } from './taxEngine';
+import { estimateLiquidation } from './taxEngine';
 
 export interface SectorSummary {
   sector: string;
@@ -101,6 +102,47 @@ export function lookupMarketQuote(
 }
 
 /**
+ * The one place that decides a holding's price. A close-only feed has no traded price, so an LTP
+ * synced from Mero Share on the same trading day beats it.
+ */
+export function resolveLivePrice(
+  holding: Pick<Holding, 'ltp' | 'prevClose' | 'ltpDate'>,
+  quote: MarketQuote | undefined
+): { price: number; prevClose: number } {
+  const q = extractQuoteNumbers(quote);
+  const syncedLtpIsCurrent =
+    holding.ltp > 0 && Boolean(quote?.date) && (holding.ltpDate ?? '') >= (quote?.date ?? '');
+  if (quote?.closeOnly && syncedLtpIsCurrent) {
+    return { price: holding.ltp, prevClose: q.prevClose };
+  }
+  if (q.price > 0) return q;
+  const price = Math.max(0, holding.ltp);
+  return { price, prevClose: holding.prevClose > 0 ? holding.prevClose : price };
+}
+
+/** Totals for background work (badge, snapshots) that does not need full metrics. */
+export function valuePortfolio(
+  holdings: Holding[],
+  marketData: Record<string, MarketQuote>
+): { value: number; investment: number; unrealizedPL: number; dayPL: number; prevValue: number } {
+  const total = { value: 0, investment: 0, unrealizedPL: 0, dayPL: 0, prevValue: 0 };
+  for (const h of holdings) {
+    const { price, prevClose } = resolveLivePrice(h, lookupMarketQuote(marketData, h.symbol));
+    const value = price > 0 ? price * h.units : h.value;
+    total.value += value;
+    if (h.cost > 0) {
+      total.investment += h.cost * h.units;
+      total.unrealizedPL += value - h.cost * h.units;
+    }
+    if (price > 0 && prevClose > 0) {
+      total.dayPL += (price - prevClose) * h.units;
+      total.prevValue += prevClose * h.units;
+    }
+  }
+  return total;
+}
+
+/**
  * Single-source-of-truth portfolio analytics computation.
  * All cards, tables, charts, weights, and exports consume this exact live-enriched dataset.
  */
@@ -115,6 +157,7 @@ export function computePortfolioMetrics(params: {
     string,
     Array<{ userKey: string; label: string; units: number; cost: number; value: number }>
   >;
+  positionPartsBySymbol?: Record<string, PositionPart[]>; // set for the family view
   now?: Date;
 }): PortfolioMetrics {
   const {
@@ -125,6 +168,7 @@ export function computePortfolioMetrics(params: {
     settings,
     scripDirectory,
     accountBreakdownBySymbol,
+    positionPartsBySymbol,
     now = new Date(),
   } = params;
 
@@ -136,16 +180,25 @@ export function computePortfolioMetrics(params: {
     .map((h) => {
       const symbol = h.symbol.trim().toUpperCase();
       const quote = lookupMarketQuote(marketData, symbol);
-      const { price: quoteLtp, prevClose: quotePrev } = extractQuoteNumbers(quote);
-
-      const liveLtp = quoteLtp > 0 ? quoteLtp : h.ltp > 0 ? h.ltp : 0;
-      const livePrevClose =
-        quotePrev > 0 ? quotePrev : h.prevClose > 0 ? h.prevClose : liveLtp;
-
+      const { price: liveLtp, prevClose: livePrevClose } = resolveLivePrice(h, quote);
       const liveValue = liveLtp > 0 ? liveLtp * h.units : h.value || 0;
-      const cost = h.cost > 0 ? h.cost : 0;
-      const investment = cost > 0 ? cost * h.units : h.investment || 0;
-      const liveGainLoss = liveValue - investment;
+
+      const positionParts = positionPartsBySymbol?.[symbol] ?? [
+        {
+          units: h.units,
+          cost: h.cost > 0 ? h.cost : 0,
+          lots: lots.filter((l) => l.symbol.trim().toUpperCase() === symbol),
+        },
+      ];
+
+      // Units with no WACC have an unknown gain. They count towards value but never towards P/L;
+      // treating their cost as zero would report the whole holding as profit.
+      const costedParts = positionParts.filter((p) => p.cost > 0);
+      const costedUnits = costedParts.reduce((s, p) => s + p.units, 0);
+      const investment = costedParts.reduce((s, p) => s + p.units * p.cost, 0);
+      const cost = costedUnits > 0 ? investment / costedUnits : 0;
+      const liveGainLoss =
+        costedUnits > 0 ? liveValue * (costedUnits / h.units) - investment : 0;
       const liveGainLossPct = investment > 0 ? (liveGainLoss / investment) * 100 : 0;
 
       const dailyChange = livePrevClose > 0 && liveLtp > 0 ? liveLtp - livePrevClose : 0;
@@ -166,15 +219,7 @@ export function computePortfolioMetrics(params: {
       const breakevenPrice = solveTargetSellPrice(h.units, cost, 0, investorType);
       const goalPrice20 = solveTargetSellPrice(h.units, cost, 20, investorType);
 
-      const stockLots = lots.filter((l) => l.symbol.trim().toUpperCase() === symbol);
-      const taxInfo = classifyHoldingTaxLots(
-        h.units,
-        liveLtp,
-        cost,
-        stockLots,
-        investorType,
-        now
-      );
+      const taxInfo = estimateLiquidation(positionParts, liveLtp, investorType, now);
 
       return {
         ...h,
@@ -207,14 +252,16 @@ export function computePortfolioMetrics(params: {
         longTermUnits: taxInfo.longTermUnits,
         nearestLtcgDaysLeft: taxInfo.nearestLtcgDaysLeft,
         nearestLtcgTaxSavings: taxInfo.nearestLtcgTaxSavings,
-        hasMissingWacc: cost <= 0,
+        positionParts,
+        costedUnits,
+        hasMissingWacc: costedUnits < h.units,
         accountBreakdown: accountBreakdownBySymbol?.[symbol],
       } satisfies EnrichedHolding;
     });
 
   const totalValue = preliminary.reduce((s, h) => s + h.liveValue, 0);
   const totalInvestment = preliminary.reduce((s, h) => s + h.investment, 0);
-  const totalPL = totalValue - totalInvestment;
+  const totalPL = preliminary.reduce((s, h) => s + h.liveGainLoss, 0);
   const totalPLPct = totalInvestment > 0 ? (totalPL / totalInvestment) * 100 : 0;
 
   const totalPrevValue = preliminary.reduce((s, h) => s + h.livePrevClose * h.units, 0);
@@ -286,9 +333,10 @@ export function computePortfolioMetrics(params: {
   const circuitUpStocks = enriched.filter((h) => h.isCircuitUp);
   const circuitDownStocks = enriched.filter((h) => h.isCircuitDown);
 
+  const costed = enriched.filter((h) => h.costedUnits > 0);
   const stocksInProfit = enriched.filter((h) => h.liveGainLoss > 0).length;
   const stocksInLoss = enriched.filter((h) => h.liveGainLoss < 0).length;
-  const stocksBreakeven = enriched.filter((h) => h.liveGainLoss === 0).length;
+  const stocksBreakeven = costed.filter((h) => h.liveGainLoss === 0).length;
 
   const profitAmount = enriched
     .filter((h) => h.liveGainLoss > 0)
@@ -300,20 +348,25 @@ export function computePortfolioMetrics(params: {
     .filter((h) => h.liveGainLoss < 0)
     .reduce((s, h) => s + h.liveValue, 0);
 
-  const returns = enriched.map((h) => h.liveGainLossPct);
+  const returns = costed.map((h) => h.liveGainLossPct);
   const avgReturnPct =
     returns.length > 0 ? returns.reduce((a, b) => a + b, 0) / returns.length : 0;
   const sortedReturns = [...returns].sort((a, b) => a - b);
+  const mid = Math.floor(sortedReturns.length / 2);
   const medianReturnPct =
-    sortedReturns.length > 0 ? sortedReturns[Math.floor(sortedReturns.length / 2)] : 0;
+    sortedReturns.length === 0
+      ? 0
+      : sortedReturns.length % 2 === 1
+        ? sortedReturns[mid]
+        : (sortedReturns[mid - 1] + sortedReturns[mid]) / 2;
 
   const bestPerformer =
-    enriched.length > 0
-      ? [...enriched].sort((a, b) => b.liveGainLossPct - a.liveGainLossPct)[0]
+    costed.length > 0
+      ? [...costed].sort((a, b) => b.liveGainLossPct - a.liveGainLossPct)[0]
       : null;
   const worstPerformer =
-    enriched.length > 0
-      ? [...enriched].sort((a, b) => a.liveGainLossPct - b.liveGainLossPct)[0]
+    costed.length > 0
+      ? [...costed].sort((a, b) => a.liveGainLossPct - b.liveGainLossPct)[0]
       : null;
 
   const heavyweights = [...enriched].sort((a, b) => b.liveValue - a.liveValue).slice(0, 5);
@@ -340,8 +393,8 @@ export function computePortfolioMetrics(params: {
   // - 25% HHI diversification score (HHI <= 1000 = 100%, HHI >= 5000 = 0%)
   // - 20% Sector spread (up to 6+ sectors)
   // - 20% Weighted return health
-  // - Penalties for single-stock concentration, sector over-concentration, and missing WACC data
-  const profitRatio = enriched.length > 0 ? stocksInProfit / enriched.length : 0;
+  // - Penalties for single-stock concentration and sector over-concentration
+  const profitRatio = costed.length > 0 ? stocksInProfit / costed.length : 0;
   const hhiScore =
     enriched.length === 0
       ? 0
@@ -351,6 +404,11 @@ export function computePortfolioMetrics(params: {
   const concentrationPenalty =
     concentratedStocks.length * 6 + (isSectorOverConcentrated ? 10 : 0);
 
+  // With no WACC at all the two return-based parts are unknown, so score diversification alone
+  const rawScore =
+    costed.length > 0
+      ? profitRatio * 35 + hhiScore * 25 + sectorSpreadScore * 20 + returnScore * 20
+      : ((hhiScore * 25 + sectorSpreadScore * 20) / 45) * 100;
   const healthScore =
     enriched.length === 0
       ? 0
@@ -359,30 +417,26 @@ export function computePortfolioMetrics(params: {
             0,
             Math.min(
               100,
-              profitRatio * 35 +
-                hhiScore * 25 +
-                sectorSpreadScore * 20 +
-                returnScore * 20 -
-                concentrationPenalty
+              rawScore - concentrationPenalty
             )
           )
         );
 
   const returnBuckets: Record<string, number> = {
-    'Below -20%': enriched.filter((h) => h.liveGainLossPct < -20).length,
-    '-20% to -10%': enriched.filter(
+    'Below -20%': costed.filter((h) => h.liveGainLossPct < -20).length,
+    '-20% to -10%': costed.filter(
       (h) => h.liveGainLossPct >= -20 && h.liveGainLossPct < -10
     ).length,
-    '-10% to 0%': enriched.filter(
+    '-10% to 0%': costed.filter(
       (h) => h.liveGainLossPct >= -10 && h.liveGainLossPct < 0
     ).length,
-    '0% to 10%': enriched.filter(
+    '0% to 10%': costed.filter(
       (h) => h.liveGainLossPct >= 0 && h.liveGainLossPct < 10
     ).length,
-    '10% to 25%': enriched.filter(
+    '10% to 25%': costed.filter(
       (h) => h.liveGainLossPct >= 10 && h.liveGainLossPct < 25
     ).length,
-    'Above 25%': enriched.filter((h) => h.liveGainLossPct >= 25).length,
+    'Above 25%': costed.filter((h) => h.liveGainLossPct >= 25).length,
   };
 
   const valueBuckets: Record<string, number> = {
@@ -457,7 +511,8 @@ export function computeRebalanceDeltas(
     .map((sector) => {
       const current = bySector.get(sector);
       const currentWeightPct = current?.weightPct ?? 0;
-      const targetWeightPct = targetWeights[sector] ?? 0;
+      // A sector with no target set stays where it is instead of being flagged for a full sell-off
+      const targetWeightPct = targetWeights[sector] ?? currentWeightPct;
       const diffPct = targetWeightPct - currentWeightPct;
       const actionAmountRs = (diffPct / 100) * totalValue;
       return {
@@ -473,8 +528,8 @@ export function computeRebalanceDeltas(
 }
 
 /**
- * Consolidates multiple family BOID accounts into one merged portfolio with blended weighted WACC
- * and per-account breakdown per symbol.
+ * Consolidates multiple family BOID accounts into one merged portfolio. Per-account slices are kept
+ * so that fees, CGT and missing WACC are still worked out one account at a time.
  */
 export function consolidateFamilyAccounts(accounts: AccountData[]): {
   holdings: Holding[];
@@ -484,6 +539,7 @@ export function consolidateFamilyAccounts(accounts: AccountData[]): {
     string,
     Array<{ userKey: string; label: string; units: number; cost: number; value: number }>
   >;
+  positionPartsBySymbol: Record<string, PositionPart[]>;
 } {
   const merged = new Map<string, Holding>();
   const bonusShares: Record<string, number> = {};
@@ -492,6 +548,8 @@ export function consolidateFamilyAccounts(accounts: AccountData[]): {
     string,
     Array<{ userKey: string; label: string; units: number; cost: number; value: number }>
   > = {};
+
+  const parts: Record<string, PositionPart[]> = {};
 
   for (const acc of accounts) {
     for (const lot of acc.lots || []) {
@@ -513,13 +571,21 @@ export function consolidateFamilyAccounts(accounts: AccountData[]): {
         value: h.value,
       });
 
+      (parts[sym] ??= []).push({
+        units: h.units,
+        cost: h.cost > 0 ? h.cost : 0,
+        lots: (acc.lots || []).filter((l) => l.symbol.trim().toUpperCase() === sym),
+      });
+
       const existing = merged.get(sym);
       if (!existing) {
         merged.set(sym, { ...h, symbol: sym });
       } else {
         const totalUnits = existing.units + h.units;
         const totalInv = existing.investment + h.investment;
-        const blendedCost = totalUnits > 0 ? totalInv / totalUnits : 0;
+        const costedUnits = parts[sym].reduce((s, p) => s + (p.cost > 0 ? p.units : 0), 0);
+        const blendedCost = costedUnits > 0 ? totalInv / costedUnits : 0;
+        const newer = (h.ltpDate ?? '') >= (existing.ltpDate ?? '') && h.ltp > 0 ? h : existing;
         const totalVal = existing.value + h.value;
         merged.set(sym, {
           ...existing,
@@ -528,8 +594,9 @@ export function consolidateFamilyAccounts(accounts: AccountData[]): {
           cost: blendedCost,
           value: totalVal,
           gainLoss: totalVal - totalInv,
-          ltp: h.ltp || existing.ltp,
-          prevClose: h.prevClose || existing.prevClose,
+          ltp: newer.ltp,
+          prevClose: newer.prevClose,
+          ltpDate: newer.ltpDate,
         });
       }
     }
@@ -540,5 +607,6 @@ export function consolidateFamilyAccounts(accounts: AccountData[]): {
     bonusShares,
     lots,
     accountBreakdownBySymbol: breakdown,
+    positionPartsBySymbol: parts,
   };
 }

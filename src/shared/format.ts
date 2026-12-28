@@ -64,6 +64,8 @@ export function maskText(text: string, hidden: boolean): string {
 export function sanitizeCsvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
   let str = String(value);
+  // Plain numbers are safe; quoting -2500 would turn every loss into text in the spreadsheet
+  if (/^-?\d+(\.\d+)?$/.test(str)) return str;
   if (/^[=+\-@\t\r]/.test(str)) {
     str = `'${str}`;
   }

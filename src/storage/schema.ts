@@ -145,6 +145,7 @@ export function normalizeHolding(raw: unknown): Holding | null {
     investment,
     gainLoss: value - investment,
     sector: typeof h.sector === 'string' && h.sector.trim() ? h.sector.trim() : 'Others',
+    ltpDate: typeof h.ltpDate === 'string' ? h.ltpDate : undefined,
   };
 }
 

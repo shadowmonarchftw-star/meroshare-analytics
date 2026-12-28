@@ -86,7 +86,8 @@ function parseLegacyMarketCache(raw: unknown): MarketDataCache | null {
     return {
       data,
       source: 'Legacy Cache',
-      fetchedAt: new Date().toISOString(),
+      fetchedAt: '', // age unknown, so the next check refreshes it
+      closeOnly: true,
     };
   } catch {
     return null;
@@ -153,9 +154,11 @@ export async function upsertProfile(profile: Partial<AccountProfile> & { userKey
   const global = await loadGlobalState();
   const safeKey = sanitizeUserKey(profile.userKey);
   const existing = global.profiles[safeKey];
-  const merged = sanitizeAccountProfile({ ...existing, ...profile, userKey: safeKey }, safeKey);
+  // Callers often know only the BOID; an undefined name must not erase the stored one
+  const known = Object.fromEntries(Object.entries(profile).filter(([, v]) => v !== undefined));
+  const merged = sanitizeAccountProfile({ ...existing, ...known, userKey: safeKey }, safeKey);
   const profiles = { ...global.profiles, [safeKey]: merged };
-  await storageSet({ profiles, activeUserKey: safeKey, schemaVersion: SCHEMA_VERSION });
+  await storageSet({ profiles, schemaVersion: SCHEMA_VERSION });
   return merged;
 }
 

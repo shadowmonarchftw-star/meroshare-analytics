@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { EnrichedHolding, InvestorType, NumberFormatMode } from '../../shared/types';
 import { formatCurrency, formatNumber, formatPercent } from '../../shared/format';
-import { calculateSellProceeds, CGT_LABELS } from '../../finance/nepseFees';
+import { calculateSellProceeds, CGT_LABELS, formatRate } from '../../finance/nepseFees';
 import { calculatePositionSize, simulateWaccPurchase } from '../../finance/wacc';
 
 interface SimProps {
@@ -45,12 +45,12 @@ export function ExitPlannerPanel({
   const priceNum = Math.max(0, parseFloat(sellPrice) || 0);
   const wacc = active?.cost ?? 0;
   const res = calculateSellProceeds(unitsNum, priceNum, wacc, investorType);
+  const costUnknown = wacc <= 0;
 
   return (
     <div className="ms-card">
       <div className="ms-card-title">
-        <span>Exit Planner (NEPSE Fee & CGT Simulator)</span>
-        <span className="ms-badge blue">Exact SEBON Slabs</span>
+        <span>Exit Planner (NEPSE fees & CGT)</span>
       </div>
 
       {holdings.length > 0 && (
@@ -144,15 +144,21 @@ export function ExitPlannerPanel({
           }}
         >
           <span style={{ color: 'var(--text-dim)' }}>Taxable Capital Gain</span>
-          <span>{formatCurrency(res.taxableProfit, numberFormat, { decimals: 2, hidden })}</span>
+          <span>
+            {costUnknown ? 'Unknown' : formatCurrency(res.taxableProfit, numberFormat, { decimals: 2, hidden })}
+          </span>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-          <span style={{ color: 'var(--text-dim)' }}>CGT ({(res.cgtRate * 100).toFixed(1)}%)</span>
-          <span className="ms-neg">- {formatCurrency(res.cgt, numberFormat, { decimals: 2, hidden })}</span>
+          <span style={{ color: 'var(--text-dim)' }}>CGT ({formatRate(res.cgtRate)})</span>
+          <span className="ms-neg">
+            {costUnknown ? 'Unknown' : `- ${formatCurrency(res.cgt, numberFormat, { decimals: 2, hidden })}`}
+          </span>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-          <span style={{ color: 'var(--text-dim)' }}>Net Bank Receivable</span>
-          <strong>{formatCurrency(res.netReceivable, numberFormat, { decimals: 2, hidden })}</strong>
+          <span style={{ color: 'var(--text-dim)' }}>
+            {costUnknown ? 'Receivable before CGT' : 'Net Bank Receivable'}
+          </span>
+          <strong>{formatCurrency(costUnknown ? res.receivableBeforeTax : res.netReceivable, numberFormat, { decimals: 2, hidden })}</strong>
         </div>
 
         <div
@@ -166,15 +172,23 @@ export function ExitPlannerPanel({
           <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', color: 'var(--text-dim)', fontWeight: 700 }}>
             Net Final Profit / Loss
           </div>
-          <div
-            style={{ fontSize: '1.55rem', fontWeight: 800, marginTop: 4 }}
-            className={res.netProfit >= 0 ? 'ms-pos' : 'ms-neg'}
-          >
-            {formatCurrency(res.netProfit, numberFormat, { signed: true, decimals: 2, hidden })}
-          </div>
-          <div style={{ fontSize: '0.82rem', fontWeight: 700 }} className={res.netProfit >= 0 ? 'ms-pos' : 'ms-neg'}>
-            ({formatPercent(res.netProfitPct, { hidden })})
-          </div>
+          {costUnknown ? (
+            <div style={{ fontSize: '0.8rem', marginTop: 6, color: 'var(--text-dim)' }}>
+              This scrip has no WACC yet, so profit and CGT cannot be worked out.
+            </div>
+          ) : (
+            <>
+              <div
+                style={{ fontSize: '1.55rem', fontWeight: 800, marginTop: 4 }}
+                className={res.netProfit >= 0 ? 'ms-pos' : 'ms-neg'}
+              >
+                {formatCurrency(res.netProfit, numberFormat, { signed: true, decimals: 2, hidden })}
+              </div>
+              <div style={{ fontSize: '0.82rem', fontWeight: 700 }} className={res.netProfit >= 0 ? 'ms-pos' : 'ms-neg'}>
+                ({formatPercent(res.netProfitPct, { hidden })})
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -384,7 +398,9 @@ export function PositionSizingPanel({
           {res.portfolioAllocPct.toFixed(1)}% of capital)
         </div>
         <div style={{ fontSize: '0.76rem', color: 'var(--red)', marginTop: 4, fontWeight: 600 }}>
-          Max Loss at Stop: {formatCurrency(res.maxRiskAmount, numberFormat, { hidden })}
+          {res.units > 0
+            ? `Max loss at stop: ${formatCurrency(res.maxRiskAmount, numberFormat, { hidden })}`
+            : 'Enter an entry price and a lower stop-loss.'}
         </div>
       </div>
     </div>
