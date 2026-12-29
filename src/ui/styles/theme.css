@@ -632,6 +632,17 @@
   user-select: none;
 }
 
+.ms-price-consent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  font-size: 0.76rem;
+}
+.ms-price-consent span {
+  flex: 1 1 260px;
+}
 .ms-price-edit {
   white-space: nowrap;
   padding: 0;

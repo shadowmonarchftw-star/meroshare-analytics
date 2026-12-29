@@ -1596,6 +1596,14 @@ export function DashboardApp({ mode, onExitInjected }: DashboardProps) {
                   : activeAccount?.transactions ?? []
               }
               trades={trades}
+              estimatePrices={settings.estimatePrices}
+              onEstimatePrices={async () => {
+                await saveSettings({ estimatePrices: true });
+                await reloadAll();
+                // Takes a few seconds per trading day; prices appear as they are saved
+                sendRuntimeMessage({ type: 'PRICE_TRADES' }).catch(() => {});
+                toast('Estimating prices. They will fill in over the next few minutes.', 'success');
+              }}
               onSetTradePrice={async (id, price) => {
                 await saveAccount({
                   tradePrices: {

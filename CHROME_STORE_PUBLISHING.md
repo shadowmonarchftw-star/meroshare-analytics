@@ -28,7 +28,7 @@ The generated files in dist/firefox/ match the uploaded XPI/ZIP bundle.
 - **`notifications`**: Displays local desktop notifications when user-configured price targets or corporate actions trigger.
 - **`sidePanel` (Chrome only)**: Lets users view their offline portfolio dashboard in Chrome's side panel.
 - **`host_permissions` (Mero Share)**: `https://meroshare.cdsc.com.np/*` and `https://webbackend.cdsc.com.np/*`, to show the dashboard and sync the user's own data.
-- **`host_permissions` (public market data)**: `https://www.sharesansar.com/*` for live prices, dividends and right shares, plus `https://fix-previous-ltp.vercel.app/*` and `https://fixes-5elg.onrender.com/*` as previous-close fallbacks. No user data is sent to them.
+- **`host_permissions` (public market data)**: `https://www.sharesansar.com/*` for live prices, dividends and right shares, plus `https://fix-previous-ltp.vercel.app/*` and `https://fixes-5elg.onrender.com/*` as previous-close fallbacks. No scrips, units or account numbers are sent to them. Only if the user turns on price estimates, ShareSansar receives the dates of past trades, with its own cookies.
 
 ## Pre-Publish Checklist
 - [ ] Run `npm run check` (`typecheck` + `test` + dual `build` + `web-ext lint` — zero errors).

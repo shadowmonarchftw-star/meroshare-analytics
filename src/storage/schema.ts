@@ -52,6 +52,7 @@ export function normalizeSettings(raw: unknown): UserSettings {
       obj.sectorConcentrationThresholdPct <= 100
         ? obj.sectorConcentrationThresholdPct
         : DEFAULT_SETTINGS.sectorConcentrationThresholdPct,
+    estimatePrices: obj.estimatePrices === true,
     targetSectorWeights:
       obj.targetSectorWeights && typeof obj.targetSectorWeights === 'object'
         ? obj.targetSectorWeights

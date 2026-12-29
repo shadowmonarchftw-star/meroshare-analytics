@@ -313,6 +313,16 @@ export function BackupSettingsModal({
           />
           Enable Vedic Jyotish Tab (Opt-In)
         </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={settings.estimatePrices}
+            onChange={(e) =>
+              onSaveSettings({ estimatePrices: (e.target as HTMLInputElement).checked })
+            }
+          />
+          Estimate Past Trade Prices (ShareSansar sees trade dates)
+        </label>
       </div>
 
       {/* Family Account Labels */}

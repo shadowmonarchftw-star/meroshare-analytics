@@ -263,8 +263,15 @@ async function saveTradePrices(userKey: string, found: Record<string, TradePrice
   await saveAccountFields(userKey, { tradePrices: { ...found, ...tradePrices } });
 }
 
-/** Fills in an estimated price, the closing price on the trade day, for every trade without one. */
+const mayEstimatePrices = async () => (await loadGlobalState()).settings.estimatePrices;
+
+/**
+ * Fills in an estimated price, the closing price on the trade day, for every trade without one. Only runs
+ * once the user has turned it on, because ShareSansar sees the trade dates together with its own cookies.
+ */
 async function priceTrades(): Promise<{ priced: number }> {
+  if (!(await mayEstimatePrices())) return { priced: 0 };
+
   type Pending = { userKey: string; entry: HistoryEntry; tries: number };
   const byDate = new Map<string, Pending[]>();
   const queue = (date: string, item: Pending) =>
@@ -282,6 +289,7 @@ async function priceTrades(): Promise<{ priced: number }> {
 
   let priced = 0;
   for (let day = 0; day < MAX_PRICE_DAYS && byDate.size > 0; day++) {
+    if (!(await mayEstimatePrices())) break; // turned off meanwhile
     // Newest first, so a trade pushed back a day always lands on a date still to come
     const date = [...byDate.keys()].sort().pop()!;
     const items = byDate.get(date)!;

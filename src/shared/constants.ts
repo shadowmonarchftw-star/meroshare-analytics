@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   notifyCircuitAlerts: true,
   enableVedicTab: false,
   enableBadgeTicker: true,
+  estimatePrices: false,
   targetSectorWeights: {},
   customHolidays: [],
 };

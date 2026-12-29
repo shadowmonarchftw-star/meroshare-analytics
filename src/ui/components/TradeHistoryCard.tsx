@@ -9,7 +9,9 @@ interface Props {
   hiddenNumbers: boolean;
   hiddenNames: boolean;
   readOnly: boolean;
+  estimatePrices: boolean;
   onSetPrice: (id: string, price: number) => void;
+  onEstimatePrices: () => void;
 }
 
 const FILTERS = { all: 'All', SELL: 'Sales', BUY: 'Buys', IPO: 'IPO', BONUS: 'Bonus', RIGHT: 'Rights' };
@@ -34,7 +36,9 @@ export function TradeHistoryCard({
   hiddenNumbers,
   hiddenNames,
   readOnly,
+  estimatePrices,
   onSetPrice,
+  onEstimatePrices,
 }: Props) {
   const [filter, setFilter] = useState<Filter>('all');
   const [showAll, setShowAll] = useState(false);
@@ -57,6 +61,9 @@ export function TradeHistoryCard({
     setEditing(null);
   };
 
+  const missingPrices = trades.filter(
+    (t) => (t.type === 'SELL' || t.type === 'BUY') && t.price <= 0
+  ).length;
   const left = summary.sellsMissingPrice + summary.sellsMissingCost;
 
   return (
@@ -97,6 +104,19 @@ export function TradeHistoryCard({
             Mero Share does not record prices, so those marked "est." are that day's closing price, or face
             value for IPO and right shares.{readOnly ? '' : ' Click the price of a sale or buy to enter the real one.'}
           </p>
+          {!estimatePrices && !readOnly && missingPrices > 0 && (
+            <div className="ms-price-consent">
+              <button type="button" className="ms-btn sm accent" onClick={onEstimatePrices}>
+                Estimate missing prices
+              </button>
+              <span className="ms-dim">
+                Fills in {missingPrices} {missingPrices === 1 ? 'price' : 'prices'} from ShareSansar, now and for
+                later trades. ShareSansar sees the dates you traded, and can link them to your ShareSansar account if you
+                are signed in there. It never gets your scrips, units or Mero Share account. You can turn this off in
+                Settings.
+              </span>
+            </div>
+          )}
           <div className="ms-table-scroll">
             <table className="ms-table">
               <thead>

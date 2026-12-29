@@ -35,7 +35,9 @@ interface Props {
   onSaveTargetWeights: (weights: Record<string, number>) => void;
   onAddTransaction: (tx: TransactionRecord) => void;
   onDeleteTransaction: (id: string) => void;
+  estimatePrices: boolean;
   onSetTradePrice: (id: string, price: number) => void;
+  onEstimatePrices: () => void;
 }
 
 export function AnalyticsRiskTab({
@@ -54,7 +56,9 @@ export function AnalyticsRiskTab({
   onSaveTargetWeights,
   onAddTransaction,
   onDeleteTransaction,
+  estimatePrices,
   onSetTradePrice,
+  onEstimatePrices,
 }: Props) {
   const [draftWeights, setDraftWeights] = useState<Record<string, number>>(targetSectorWeights);
   const [txSym, setTxSym] = useState('');
@@ -433,7 +437,9 @@ export function AnalyticsRiskTab({
         hiddenNumbers={hiddenNumbers}
         hiddenNames={hiddenNames}
         readOnly={readOnlyFamilyMode}
+        estimatePrices={estimatePrices}
         onSetPrice={onSetTradePrice}
+        onEstimatePrices={onEstimatePrices}
       />
 
       {/* Sector Rebalancer */}

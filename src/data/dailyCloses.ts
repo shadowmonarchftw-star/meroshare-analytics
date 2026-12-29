@@ -27,7 +27,8 @@ export function parseDailyCloses(html: string, date: string): DailyCloses | null
 
 /**
  * Opens a session with ShareSansar's price-by-date form. It returns the whole market for a day, so the
- * site sees which dates are asked for but never which scrips the user traded.
+ * site sees which dates are asked for but never which scrips the user traded. The form is refused without
+ * its cookies, so a user signed in to ShareSansar can be recognised there.
  */
 export async function openDailyCloses(): Promise<((date: string) => Promise<DailyCloses | null>) | null> {
   const load = async (url: string, init?: RequestInit): Promise<string | null> => {

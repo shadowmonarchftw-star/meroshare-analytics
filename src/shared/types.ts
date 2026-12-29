@@ -229,6 +229,7 @@ export interface UserSettings {
   notifyCircuitAlerts: boolean;
   enableVedicTab: boolean; // opt-in feature flag
   enableBadgeTicker: boolean;
+  estimatePrices: boolean; // opt-in: ShareSansar sees the user's trade dates
   targetSectorWeights: Record<string, number>;
   customHolidays: string[]; // YYYY-MM-DD
 }
